@@ -1,0 +1,779 @@
+import React, { useState, useEffect, useCallback } from 'react';
+import { Plus, PackageCheck, CheckCircle2, XCircle, Send, FileText, CreditCard } from 'lucide-react';
+import { useApp } from '../context/AppContext';
+import { useAuth } from '../context/AuthContext';
+import { PageHeader } from '../components/ui/PageHeader';
+import { SearchFilterBar } from '../components/ui/SearchFilterBar';
+import { DataTable, Column } from '../components/ui/DataTable';
+import { Badge } from '../components/ui/Badge';
+import { Button } from '../components/ui/Button';
+import { Modal } from '../components/ui/Modal';
+import { Input, Select } from '../components/ui/Input';
+import { apiRequest, ApiError } from '../services/apiClient';
+import { formatLocalizedDate, formatStatusLabel } from '../utils/i18nFormatters';
+
+interface ApiPOItem {
+  id: string;
+  variantId: string;
+  orderedQty: number;
+  receivedQty: number;
+  unitCost: string | number;
+  variant: { sku: string; product: { name: string; nameAr: string } };
+}
+
+interface ApiPurchaseOrder {
+  id: string;
+  poNumber: string;
+  status: 'DRAFT' | 'PENDING_APPROVAL' | 'APPROVED' | 'PARTIALLY_RECEIVED' | 'FULLY_RECEIVED' | 'CANCELLED';
+  totalCost: string | number;
+  eta: string | null;
+  supplier: { id: string; name: string; nameAr: string };
+  items: ApiPOItem[];
+}
+
+interface ApiPurchaseInvoice {
+  id: string;
+  invoiceNumber: string;
+  invoiceDate: string;
+  dueDate: string | null;
+  totalAmount: string | number;
+  paidAmount: string | number;
+  paymentStatus: 'UNPAID' | 'PARTIAL' | 'PAID';
+  supplier: { id: string; name: string; nameAr: string };
+  purchaseOrder?: { id: string; poNumber: string } | null;
+}
+
+interface ApiSupplierOption {
+  id: string;
+  name: string;
+  nameAr: string;
+}
+
+interface ApiProductOption {
+  id: string;
+  name: string;
+  nameAr: string;
+  purchaseCost: string | number;
+  variants: { id: string; sku: string }[];
+}
+
+interface ReceiveLineState {
+  purchaseOrderItemId: string;
+  sku: string;
+  label: string;
+  remaining: number;
+  acceptedQty: string;
+  damagedQty: string;
+}
+
+export const PurchasesModule: React.FC = () => {
+  const { t, lang, formatMoney, pushNotification, globalSearch, setGlobalSearch } = useApp();
+  const { hasPermission } = useAuth();
+
+  const [tab, setTab] = useState<'orders' | 'invoices'>('orders');
+  const [orders, setOrders] = useState<ApiPurchaseOrder[]>([]);
+  const [invoices, setInvoices] = useState<ApiPurchaseInvoice[]>([]);
+  const [suppliers, setSuppliers] = useState<ApiSupplierOption[]>([]);
+  const [products, setProducts] = useState<ApiProductOption[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [apiError, setApiError] = useState<string | null>(null);
+  const [search, setSearch] = useState(globalSearch);
+
+  // Create PO state
+  const [createOpen, setCreateOpen] = useState(false);
+  const [supplierId, setSupplierId] = useState('');
+  const [variantId, setVariantId] = useState('');
+  const [orderedQty, setOrderedQty] = useState('10');
+  const [unitCost, setUnitCost] = useState('');
+  const [formErr, setFormErr] = useState<string | null>(null);
+
+  // Goods Receipt modal state (multi-line)
+  const [receivePO, setReceivePO] = useState<ApiPurchaseOrder | null>(null);
+  const [receiveLines, setReceiveLines] = useState<ReceiveLineState[]>([]);
+  const [freightCost, setFreightCost] = useState('0');
+  const [receiveErr, setReceiveErr] = useState<string | null>(null);
+
+  // Register Supplier Invoice modal state
+  const [invoicePO, setInvoicePO] = useState<ApiPurchaseOrder | null>(null);
+  const [invNumber, setInvNumber] = useState('');
+  const [invSubtotal, setInvSubtotal] = useState('');
+  const [invTax, setInvTax] = useState('0');
+  const [invDueDate, setInvDueDate] = useState('');
+  const [invErr, setInvErr] = useState<string | null>(null);
+
+  // Supplier Payment modal state
+  const [payInvoice, setPayInvoice] = useState<ApiPurchaseInvoice | null>(null);
+  const [payAmount, setPayAmount] = useState('');
+  const [payMethod, setPayMethod] = useState<'CASH' | 'BANK_TRANSFER'>('BANK_TRANSFER');
+  const [payReference, setPayReference] = useState('');
+  const [payErr, setPayErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (globalSearch) {
+      setSearch(globalSearch);
+      setGlobalSearch('');
+    }
+  }, [globalSearch, setGlobalSearch]);
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    setApiError(null);
+    try {
+      const qs = search.trim() ? `?search=${encodeURIComponent(search.trim())}` : '';
+      const [poRes, supRes, prodRes, invRes] = await Promise.all([
+        apiRequest<{ items: ApiPurchaseOrder[] }>(`/v1/purchases${qs}`),
+        apiRequest<{ items: ApiSupplierOption[] }>('/v1/suppliers?limit=100'),
+        apiRequest<{ items: ApiProductOption[] }>('/v1/products?limit=100'),
+        apiRequest<ApiPurchaseInvoice[]>('/v1/purchase-invoices').catch(() => [] as ApiPurchaseInvoice[]),
+      ]);
+      setOrders(poRes.items);
+      setSuppliers(supRes.items);
+      setProducts(prodRes.items);
+      setInvoices(Array.isArray(invRes) ? invRes : []);
+      if (!supplierId && supRes.items[0]) setSupplierId(supRes.items[0].id);
+      if (!variantId && prodRes.items[0]?.variants[0]) {
+        setVariantId(prodRes.items[0].variants[0].id);
+        setUnitCost(String(prodRes.items[0].purchaseCost));
+      }
+    } catch (err) {
+      setApiError(err instanceof ApiError ? err.message : 'Failed to load purchases');
+    } finally {
+      setLoading(false);
+    }
+  }, [search, supplierId, variantId]);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  const handleAction = async (poId: string, endpoint: string, title: string, titleAr: string) => {
+    try {
+      await apiRequest(`/v1/purchases/${poId}/${endpoint}`, { method: 'POST', body: JSON.stringify({}) });
+      pushNotification({
+        title,
+        titleAr,
+        message: 'Purchase order updated',
+        messageAr: 'تم تحديث أمر الشراء',
+        type: 'success',
+      });
+      await loadData();
+    } catch (err) {
+      pushNotification({
+        title: 'Error',
+        titleAr: 'خطأ',
+        message: err instanceof ApiError ? err.message : 'Action failed',
+        messageAr: err instanceof ApiError ? err.message : 'تعذر تنفيذ الإجراء',
+        type: 'danger',
+      });
+    }
+  };
+
+  const handleVariantChange = (nextVariantId: string) => {
+    setVariantId(nextVariantId);
+    const matchedProduct = products.find((p) => p.variants.some((v) => v.id === nextVariantId));
+    if (matchedProduct) {
+      setUnitCost(String(matchedProduct.purchaseCost));
+    }
+  };
+
+  const handleCreatePO = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormErr(null);
+    try {
+      await apiRequest('/v1/purchases', {
+        method: 'POST',
+        body: JSON.stringify({
+          supplierId,
+          items: [
+            {
+              variantId,
+              orderedQty: Number(orderedQty),
+              unitCost: Number(unitCost),
+            },
+          ],
+        }),
+      });
+      setCreateOpen(false);
+      await loadData();
+    } catch (err) {
+      setFormErr(err instanceof ApiError ? err.message : 'Failed to create purchase order');
+    }
+  };
+
+  const openReceiveModal = (po: ApiPurchaseOrder) => {
+    setReceivePO(po);
+    setReceiveLines(
+      po.items
+        .map((item) => {
+          const remaining = Math.max(0, item.orderedQty - item.receivedQty);
+          return {
+            purchaseOrderItemId: item.id,
+            sku: item.variant.sku,
+            label: lang === 'ar' ? item.variant.product.nameAr : item.variant.product.name,
+            remaining,
+            acceptedQty: String(remaining),
+            damagedQty: '0',
+          };
+        })
+        .filter((l) => l.remaining > 0)
+    );
+    setFreightCost('0');
+    setReceiveErr(null);
+  };
+
+  const handleReceiveSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!receivePO) return;
+    setReceiveErr(null);
+    const itemsPayload = receiveLines
+      .map((l) => ({
+        purchaseOrderItemId: l.purchaseOrderItemId,
+        acceptedQty: Number(l.acceptedQty) || 0,
+        damagedQty: Number(l.damagedQty) || 0,
+      }))
+      .filter((l) => l.acceptedQty > 0 || l.damagedQty > 0);
+
+    if (itemsPayload.length === 0) {
+      setReceiveErr(lang === 'ar' ? 'أدخل كمية مستلمة واحدة على الأقل' : 'Enter at least one received quantity');
+      return;
+    }
+
+    try {
+      await apiRequest('/v1/goods-receipts', {
+        method: 'POST',
+        body: JSON.stringify({
+          purchaseOrderId: receivePO.id,
+          freightCost: Number(freightCost) || 0,
+          items: itemsPayload,
+        }),
+      });
+      setReceivePO(null);
+      pushNotification({
+        title: 'Goods Receipt Posted',
+        titleAr: 'تم استلام البضاعة وتحديث المخزون',
+        message: `${receivePO.poNumber} inventory & MWAC updated`,
+        messageAr: `تم تحديث المخزون ومتوسط التكلفة لأمر ${receivePO.poNumber}`,
+        type: 'success',
+      });
+      await loadData();
+    } catch (err) {
+      setReceiveErr(err instanceof ApiError ? err.message : 'Receiving failed');
+    }
+  };
+
+  const openInvoiceModal = (po: ApiPurchaseOrder) => {
+    setInvoicePO(po);
+    setInvNumber(`SINV-${po.poNumber.replace(/^PO-/, '')}`);
+    setInvSubtotal(String(Number(po.totalCost)));
+    setInvTax('0');
+    setInvDueDate('');
+    setInvErr(null);
+  };
+
+  const handleCreateInvoice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!invoicePO) return;
+    setInvErr(null);
+    try {
+      await apiRequest('/v1/purchase-invoices', {
+        method: 'POST',
+        body: JSON.stringify({
+          supplierId: invoicePO.supplier.id,
+          purchaseOrderId: invoicePO.id,
+          invoiceNumber: invNumber.trim(),
+          subtotal: Number(invSubtotal),
+          taxTotal: Number(invTax) || 0,
+          dueDate: invDueDate || undefined,
+        }),
+      });
+      setInvoicePO(null);
+      pushNotification({
+        title: 'Supplier Invoice Registered',
+        titleAr: 'تم تسجيل فاتورة المورد',
+        message: `${invNumber} added to supplier payables`,
+        messageAr: `تمت إضافة الفاتورة ${invNumber} إلى التزامات الموردين`,
+        type: 'success',
+      });
+      setTab('invoices');
+      await loadData();
+    } catch (err) {
+      setInvErr(err instanceof ApiError ? err.message : 'Failed to register supplier invoice');
+    }
+  };
+
+  const handlePaySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!payInvoice) return;
+    setPayErr(null);
+    try {
+      const idempotencyKey =
+        typeof crypto !== 'undefined' && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `spay-${Date.now()}`;
+
+      await apiRequest('/v1/supplier-payments', {
+        method: 'POST',
+        body: JSON.stringify({
+          supplierId: payInvoice.supplier.id,
+          purchaseInvoiceId: payInvoice.id,
+          amount: Number(payAmount),
+          method: payMethod,
+          reference: payReference.trim() || undefined,
+          idempotencyKey,
+        }),
+      });
+      setPayInvoice(null);
+      setPayReference('');
+      pushNotification({
+        title: 'Supplier Payment Recorded',
+        titleAr: 'تم تسجيل سداد المورد',
+        message: `Paid ${formatMoney(Number(payAmount))} for ${payInvoice.invoiceNumber}`,
+        messageAr: `تم سداد ${formatMoney(Number(payAmount))} للفاتورة ${payInvoice.invoiceNumber}`,
+        type: 'success',
+      });
+      await loadData();
+    } catch (err) {
+      setPayErr(err instanceof ApiError ? err.message : 'Payment failed');
+    }
+  };
+
+  const statusTone = (status: ApiPurchaseOrder['status']) => {
+    if (status === 'FULLY_RECEIVED') return 'success';
+    if (status === 'APPROVED' || status === 'PARTIALLY_RECEIVED') return 'gold';
+    if (status === 'CANCELLED') return 'danger';
+    return 'warning';
+  };
+
+  const columns: Column<ApiPurchaseOrder>[] = [
+    {
+      key: 'poNumber',
+      header: t.purchases.poNumber,
+      render: (r) => (
+        <span className="cell-nowrap tabular-nums" style={{ fontWeight: 600, color: 'var(--gold-primary)' }}>
+          {r.poNumber}
+        </span>
+      ),
+    },
+    {
+      key: 'supplier',
+      header: t.purchases.supplier,
+      render: (r) => <span className="cell-nowrap" style={{ fontWeight: 500 }}>{lang === 'ar' ? r.supplier.nameAr : r.supplier.name}</span>,
+    },
+    {
+      key: 'items',
+      header: t.purchases.itemsCount,
+      align: 'center',
+      render: (r) => {
+        const ordered = r.items.reduce((s, i) => s + i.orderedQty, 0);
+        const received = r.items.reduce((s, i) => s + i.receivedQty, 0);
+        return <span className="cell-nowrap tabular-nums" style={{ fontWeight: 700 }}>{received}/{ordered}</span>;
+      },
+    },
+    {
+      key: 'total',
+      header: t.common.total,
+      align: 'end',
+      render: (r) => <span className="cell-nowrap tabular-nums" style={{ fontWeight: 600 }}>{formatMoney(Number(r.totalCost))}</span>,
+    },
+    {
+      key: 'status',
+      header: t.common.status,
+      align: 'center',
+      render: (r) => <Badge tone={statusTone(r.status)}>{formatStatusLabel(r.status, lang)}</Badge>,
+    },
+    {
+      key: 'actions',
+      header: t.common.actions,
+      align: 'end',
+      render: (r) => (
+        <div className="table-actions">
+          {r.status === 'DRAFT' && hasPermission('purchases.create') && (
+            <Button variant="glass" size="sm" icon={<Send size={13} />} onClick={() => handleAction(r.id, 'submit', 'Submitted', 'تم الإرسال')}>
+              {lang === 'ar' ? 'إرسال' : 'Submit'}
+            </Button>
+          )}
+          {(r.status === 'DRAFT' || r.status === 'PENDING_APPROVAL') && hasPermission('purchases.approve') && (
+            <Button variant="primary" size="sm" icon={<CheckCircle2 size={13} />} onClick={() => handleAction(r.id, 'approve', 'Approved', 'تم الاعتماد')}>
+              {lang === 'ar' ? 'اعتماد' : 'Approve'}
+            </Button>
+          )}
+          {(r.status === 'APPROVED' || r.status === 'PARTIALLY_RECEIVED') && hasPermission('purchases.receive') && (
+            <Button
+              variant="glass"
+              size="sm"
+              icon={<PackageCheck size={13} />}
+              onClick={() => openReceiveModal(r)}
+            >
+              {lang === 'ar' ? 'استلام' : 'Receive'}
+            </Button>
+          )}
+          {(r.status === 'APPROVED' || r.status === 'PARTIALLY_RECEIVED' || r.status === 'FULLY_RECEIVED') &&
+            hasPermission('purchases.create') && (
+              <Button
+                variant="glass"
+                size="sm"
+                icon={<FileText size={13} />}
+                onClick={() => openInvoiceModal(r)}
+              >
+                {lang === 'ar' ? 'تسجيل فاتورة' : 'Invoice'}
+              </Button>
+            )}
+          {(r.status === 'DRAFT' || r.status === 'PENDING_APPROVAL' || r.status === 'APPROVED') && hasPermission('purchases.cancel') && (
+            <Button
+              variant="danger"
+              size="sm"
+              icon={<XCircle size={13} />}
+              title={lang === 'ar' ? 'إلغاء الطلب' : 'Cancel PO'}
+              onClick={() => handleAction(r.id, 'cancel', 'Cancelled', 'تم الإلغاء')}
+            >
+              {t.common.cancel}
+            </Button>
+          )}
+        </div>
+      ),
+    },
+  ];
+
+  const invoiceColumns: Column<ApiPurchaseInvoice>[] = [
+    {
+      key: 'invoiceNumber',
+      header: lang === 'ar' ? 'رقم الفاتورة' : 'Invoice #',
+      render: (r) => (
+        <div className="cell-nowrap">
+          <div className="tabular-nums" style={{ fontWeight: 600, color: 'var(--gold-primary)' }}>
+            {r.invoiceNumber}
+          </div>
+          {r.purchaseOrder && (
+            <div className="tabular-nums" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+              {r.purchaseOrder.poNumber}
+            </div>
+          )}
+        </div>
+      ),
+    },
+    {
+      key: 'supplier',
+      header: t.purchases.supplier,
+      render: (r) => <span className="cell-nowrap" style={{ fontWeight: 500 }}>{lang === 'ar' ? r.supplier.nameAr : r.supplier.name}</span>,
+    },
+    {
+      key: 'date',
+      header: t.common.date,
+      render: (r) => <span className="cell-nowrap tabular-nums" style={{ color: 'var(--text-secondary)' }}>{formatLocalizedDate(r.invoiceDate, lang)}</span>,
+    },
+    {
+      key: 'total',
+      header: t.common.total,
+      align: 'end',
+      render: (r) => <span className="cell-nowrap tabular-nums" style={{ fontWeight: 600 }}>{formatMoney(Number(r.totalAmount))}</span>,
+    },
+    {
+      key: 'remaining',
+      header: lang === 'ar' ? 'المتبقي' : 'Outstanding',
+      align: 'end',
+      render: (r) => {
+        const rem = Math.max(0, Number(r.totalAmount) - Number(r.paidAmount));
+        return (
+          <span className="cell-nowrap tabular-nums" style={{ fontWeight: 700, color: rem > 0 ? 'var(--status-warning)' : 'var(--status-success)' }}>
+            {formatMoney(rem)}
+          </span>
+        );
+      },
+    },
+    {
+      key: 'status',
+      header: t.common.status,
+      align: 'center',
+      render: (r) => (
+        <Badge tone={r.paymentStatus === 'PAID' ? 'success' : r.paymentStatus === 'PARTIAL' ? 'gold' : 'warning'}>
+          {formatStatusLabel(r.paymentStatus, lang)}
+        </Badge>
+      ),
+    },
+    {
+      key: 'actions',
+      header: t.common.actions,
+      align: 'end',
+      render: (r) => {
+        const rem = Math.max(0, Number(r.totalAmount) - Number(r.paidAmount));
+        return rem > 0 && hasPermission('supplier_payments.create') ? (
+          <Button
+            variant="primary"
+            size="sm"
+            icon={<CreditCard size={13} />}
+            onClick={() => {
+              setPayInvoice(r);
+              setPayAmount(String(rem));
+              setPayMethod('BANK_TRANSFER');
+              setPayReference('');
+              setPayErr(null);
+            }}
+          >
+            {lang === 'ar' ? 'سداد' : 'Pay'}
+          </Button>
+        ) : null;
+      },
+    },
+  ];
+
+  const allVariants = products.flatMap((p) =>
+    p.variants.map((v) => ({
+      id: v.id,
+      label: `${v.sku} — ${lang === 'ar' ? p.nameAr : p.name}`,
+    }))
+  );
+
+  const filteredInvoices = invoices.filter((inv) => {
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      inv.invoiceNumber.toLowerCase().includes(q) ||
+      inv.supplier.name.toLowerCase().includes(q) ||
+      inv.supplier.nameAr.includes(q)
+    );
+  });
+
+  return (
+    <div className="module-enter" style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+      <PageHeader
+        title={t.purchases.title}
+        subtitle={t.purchases.subtitle}
+        actions={
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <Button variant={tab === 'orders' ? 'primary' : 'glass'} size="sm" onClick={() => setTab('orders')}>
+              {lang === 'ar' ? `أوامر الشراء (${orders.length})` : `Purchase Orders (${orders.length})`}
+            </Button>
+            <Button variant={tab === 'invoices' ? 'primary' : 'glass'} size="sm" onClick={() => setTab('invoices')}>
+              {lang === 'ar' ? `فواتير الموردين (${invoices.length})` : `Supplier Invoices (${invoices.length})`}
+            </Button>
+            {hasPermission('purchases.create') && (
+              <Button variant="primary" icon={<Plus size={16} />} onClick={() => setCreateOpen(true)}>
+                {t.purchases.newPO}
+              </Button>
+            )}
+          </div>
+        }
+      />
+
+      <SearchFilterBar
+        search={search}
+        onSearchChange={setSearch}
+        placeholder={
+          lang === 'ar'
+            ? 'ابحث برقم أمر الشراء، اسم المورد، أو رقم جواله...'
+            : 'Search PO #, supplier name, or supplier mobile...'
+        }
+      />
+
+      {apiError && (
+        <div
+          className="glass-panel"
+          style={{ padding: 14, borderColor: 'var(--status-danger)', color: 'var(--status-danger)', fontSize: 13 }}
+        >
+          {apiError}
+        </div>
+      )}
+
+      {tab === 'orders' ? (
+        <DataTable
+          columns={columns}
+          data={orders}
+          rowKey={(r) => r.id}
+          loading={loading}
+          onResetFilters={() => setSearch('')}
+        />
+      ) : (
+        <DataTable
+          columns={invoiceColumns}
+          data={filteredInvoices}
+          rowKey={(r) => r.id}
+          loading={loading}
+          onResetFilters={() => setSearch('')}
+        />
+      )}
+
+      <Modal open={createOpen} onClose={() => setCreateOpen(false)} title={t.purchases.newPO}>
+        <form onSubmit={handleCreatePO} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {formErr && <div className="field-error">{formErr}</div>}
+          <Select
+            label={t.purchases.supplier}
+            value={supplierId}
+            onChange={(e) => setSupplierId(e.target.value)}
+            options={suppliers.map((s) => ({
+              value: s.id,
+              label: lang === 'ar' ? s.nameAr : s.name,
+            }))}
+          />
+          <Select
+            label={t.products.name}
+            value={variantId}
+            onChange={(e) => handleVariantChange(e.target.value)}
+            options={allVariants.map((v) => ({ value: v.id, label: v.label }))}
+          />
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+            <Input label={t.purchases.itemsCount} type="number" min={1} value={orderedQty} onChange={(e) => setOrderedQty(e.target.value)} />
+            <Input label={t.products.cost} type="number" min={0} step="0.01" value={unitCost} onChange={(e) => setUnitCost(e.target.value)} />
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+            <Button type="button" variant="glass" onClick={() => setCreateOpen(false)}>{t.common.cancel}</Button>
+            <Button type="submit" variant="primary">{t.common.save}</Button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        open={!!receivePO}
+        onClose={() => setReceivePO(null)}
+        title={lang === 'ar' ? 'استلام بضاعة' : 'Receive Goods'}
+        maxWidth={520}
+      >
+        <form onSubmit={handleReceiveSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {receiveErr && <div className="field-error">{receiveErr}</div>}
+          <div style={{ fontWeight: 600 }}>{receivePO?.poNumber}</div>
+          {receiveLines.map((line, idx) => (
+            <div
+              key={line.purchaseOrderItemId}
+              className="recessed-glass"
+              style={{ padding: 12, borderRadius: 12, display: 'flex', flexDirection: 'column', gap: 10 }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, fontWeight: 600 }}>
+                <span>{line.sku} — {line.label}</span>
+                <span className="tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                  {lang === 'ar' ? `المتبقي: ${line.remaining}` : `Remaining: ${line.remaining}`}
+                </span>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                <Input
+                  label={lang === 'ar' ? 'الكمية المقبولة' : 'Accepted Qty'}
+                  type="number"
+                  min={0}
+                  max={line.remaining}
+                  value={line.acceptedQty}
+                  onChange={(e) =>
+                    setReceiveLines((prev) =>
+                      prev.map((l, i) => (i === idx ? { ...l, acceptedQty: e.target.value } : l))
+                    )
+                  }
+                />
+                <Input
+                  label={lang === 'ar' ? 'التالف' : 'Damaged Qty'}
+                  type="number"
+                  min={0}
+                  max={line.remaining}
+                  value={line.damagedQty}
+                  onChange={(e) =>
+                    setReceiveLines((prev) =>
+                      prev.map((l, i) => (i === idx ? { ...l, damagedQty: e.target.value } : l))
+                    )
+                  }
+                />
+              </div>
+            </div>
+          ))}
+          <Input
+            label={lang === 'ar' ? 'تكلفة الشحن (تُوزع على متوسط التكلفة)' : 'Freight Cost (Allocated to MWAC)'}
+            type="number"
+            min={0}
+            step="0.01"
+            value={freightCost}
+            onChange={(e) => setFreightCost(e.target.value)}
+          />
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+            <Button type="button" variant="glass" onClick={() => setReceivePO(null)}>{t.common.cancel}</Button>
+            <Button type="submit" variant="primary">{lang === 'ar' ? 'تأكيد الاستلام' : 'Confirm Receipt'}</Button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        open={!!invoicePO}
+        onClose={() => setInvoicePO(null)}
+        title={lang === 'ar' ? 'تسجيل فاتورة مورد' : 'Register Supplier Invoice'}
+        maxWidth={460}
+      >
+        <form onSubmit={handleCreateInvoice} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {invErr && <div className="field-error">{invErr}</div>}
+          <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+            {invoicePO ? `${invoicePO.poNumber} • ${lang === 'ar' ? invoicePO.supplier.nameAr : invoicePO.supplier.name}` : ''}
+          </div>
+          <Input
+            label={lang === 'ar' ? 'رقم فاتورة المورد' : 'Supplier Invoice Number'}
+            value={invNumber}
+            onChange={(e) => setInvNumber(e.target.value)}
+            required
+          />
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+            <Input
+              label={t.common.subtotal}
+              type="number"
+              min={0.01}
+              step="0.01"
+              value={invSubtotal}
+              onChange={(e) => setInvSubtotal(e.target.value)}
+              required
+            />
+            <Input
+              label={t.common.tax}
+              type="number"
+              min={0}
+              step="0.01"
+              value={invTax}
+              onChange={(e) => setInvTax(e.target.value)}
+            />
+          </div>
+          <Input
+            label={lang === 'ar' ? 'تاريخ الاستحقاق (اختياري)' : 'Due Date (Optional)'}
+            type="date"
+            value={invDueDate}
+            onChange={(e) => setInvDueDate(e.target.value)}
+          />
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+            <Button type="button" variant="glass" onClick={() => setInvoicePO(null)}>{t.common.cancel}</Button>
+            <Button type="submit" variant="primary">{t.common.save}</Button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        open={!!payInvoice}
+        onClose={() => setPayInvoice(null)}
+        title={lang === 'ar' ? 'سداد دفعة للمورد' : 'Record Supplier Payment'}
+        maxWidth={440}
+      >
+        <form onSubmit={handlePaySubmit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {payErr && <div className="field-error">{payErr}</div>}
+          <div style={{ fontSize: 13, fontWeight: 600 }}>
+            {payInvoice ? `${payInvoice.invoiceNumber} — ${lang === 'ar' ? payInvoice.supplier.nameAr : payInvoice.supplier.name}` : ''}
+          </div>
+          <Input
+            label={t.dashboard.amount}
+            type="number"
+            min={0.01}
+            step="0.01"
+            value={payAmount}
+            onChange={(e) => setPayAmount(e.target.value)}
+            required
+          />
+          <Select
+            label={lang === 'ar' ? 'طريقة السداد' : 'Payment Method'}
+            value={payMethod}
+            onChange={(e) => setPayMethod(e.target.value as 'CASH' | 'BANK_TRANSFER')}
+            options={[
+              { value: 'BANK_TRANSFER', label: lang === 'ar' ? 'تحويل بنكي' : 'Bank Transfer' },
+              { value: 'CASH', label: lang === 'ar' ? 'نقدي (من الخزينة المفتوحة)' : 'Cash (Active Cash Shift)' },
+            ]}
+          />
+          <Input
+            label={lang === 'ar' ? 'رقم المرجع (اختياري)' : 'Reference (Optional)'}
+            value={payReference}
+            onChange={(e) => setPayReference(e.target.value)}
+          />
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+            <Button type="button" variant="glass" onClick={() => setPayInvoice(null)}>{t.common.cancel}</Button>
+            <Button type="submit" variant="primary">{lang === 'ar' ? 'تأكيد السداد' : 'Confirm Payment'}</Button>
+          </div>
+        </form>
+      </Modal>
+    </div>
+  );
+};

@@ -1,0 +1,182 @@
+name: tala-erp-prod
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: tala-erp-postgres-prod
+    restart: unless-stopped
+    command:
+      - postgres
+      - -c
+      - max_connections=100
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - log_min_duration_statement=500
+    environment:
+      POSTGRES_DB: tala_erp
+      POSTGRES_USER: tala_user
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be configured}
+    volumes:
+      - tala_pgdata_prod:/var/lib/postgresql/data
+    networks:
+      - tala_internal
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U tala_user -d tala_erp']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: '20m'
+        max-file: '5'
+
+  api:
+    build:
+      context: .
+      dockerfile: infra/Dockerfile.api
+    image: tala-erp-api:${APP_VERSION:-1.0.0}
+    container_name: tala-erp-api-prod
+    restart: unless-stopped
+    stop_grace_period: 20s
+    env_file:
+      - .env.production
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      APP_VERSION: ${APP_VERSION:-1.0.0}
+      UPLOAD_DIR: /app/uploads
+      ALLOW_LAN_ORIGINS: 'true'
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD', 'node', '-e', "fetch('http://127.0.0.1:4000/api/v1/health/db').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      start_period: 5s
+      retries: 8
+    networks:
+      - tala_internal
+      - tala_edge
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    volumes:
+      - tala_uploads_prod:/app/uploads:rw
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    logging:
+      driver: json-file
+      options:
+        max-size: '20m'
+        max-file: '5'
+
+  migrate:
+    profiles: ['migrate']
+    build:
+      context: .
+      dockerfile: infra/Dockerfile.api
+      target: builder
+    container_name: tala-erp-migrate-prod
+    restart: 'no'
+    env_file:
+      - .env.production
+    environment:
+      NODE_ENV: production
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - tala_internal
+    command: ['npx', 'prisma', 'migrate', 'deploy', '--schema=prisma/schema.prisma']
+    security_opt:
+      - no-new-privileges:true
+
+  web:
+    build:
+      context: .
+      dockerfile: infra/Dockerfile.web
+      args:
+        VITE_API_URL: /api
+    image: tala-erp-web:${APP_VERSION:-1.0.0}
+    container_name: tala-erp-web-prod
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    expose:
+      - '8080'
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:8080/healthz >/dev/null || exit 1']
+      interval: 5s
+      timeout: 3s
+      start_period: 2s
+      retries: 5
+    networks:
+      - tala_edge
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: '20m'
+        max-file: '5'
+
+  proxy:
+    image: nginx:1.27-alpine
+    container_name: tala-erp-proxy-prod
+    restart: unless-stopped
+    depends_on:
+      web:
+        condition: service_healthy
+    ports:
+      # Bind all host interfaces (127.0.0.1 + dynamic Wi-Fi / LAN / Hotspot IPs) on TLS port 8443.
+      - '0.0.0.0:8443:443'
+    volumes:
+      - ./infra/nginx/pilot-tls.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./infra/nginx/certs:/etc/nginx/certs:ro
+    networks:
+      - tala_edge
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -q --no-check-certificate -O- https://127.0.0.1/healthz >/dev/null || exit 1']
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: '20m'
+        max-file: '5'
+
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    container_name: tala-erp-tunnel-prod
+    restart: unless-stopped
+    depends_on:
+      proxy:
+        condition: service_healthy
+    command: ['tunnel', '--no-autoupdate', '--url', 'https://proxy:443', '--no-tls-verify']
+    networks:
+      - tala_edge
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
+
+networks:
+  tala_internal:
+    driver: bridge
+    internal: true
+  tala_edge:
+    driver: bridge
+
+volumes:
+  tala_pgdata_prod:
+  tala_uploads_prod:

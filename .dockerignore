@@ -1,0 +1,13 @@
+node_modules
+**/node_modules
+.git
+.env
+.env.*
+infra/nginx/certs
+backups
+dist
+apps/*/dist
+**/*.tsbuildinfo
+docs
+*.log
+

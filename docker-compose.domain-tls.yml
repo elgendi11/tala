@@ -1,0 +1,36 @@
+# Optional Docker Compose overlay for real-domain CA-trusted TLS via Let's Encrypt Certbot.
+# Keeps local pilot TLS (docker-compose.prod.yml) untouched when used without this overlay.
+# Prerequisite: DNS A/AAAA record for TALA_DOMAIN pointing to this server, and ports 80/443 open.
+#
+# Usage:
+#   sed "s/__DOMAIN__/${TALA_DOMAIN}/g" infra/nginx/prod-domain-tls.conf.template > infra/nginx/prod-domain-tls.conf
+#   docker compose --env-file .env.production -f docker-compose.prod.yml -f docker-compose.domain-tls.yml up -d proxy
+
+services:
+  proxy:
+    image: nginx:1.27-alpine
+    container_name: tala-erp-proxy-prod
+    ports:
+      - '80:80'
+      - '443:443'
+    volumes:
+      - ./infra/nginx/prod-domain-tls.conf:/etc/nginx/conf.d/default.conf:ro
+      - tala_certbot_www:/var/www/certbot:ro
+      - tala_letsencrypt:/etc/letsencrypt:ro
+    networks:
+      - tala_edge
+
+  certbot:
+    profiles: ['certbot']
+    image: certbot/certbot:latest
+    container_name: tala-erp-certbot
+    volumes:
+      - tala_certbot_www:/var/www/certbot
+      - tala_letsencrypt:/etc/letsencrypt
+    networks:
+      - tala_edge
+
+volumes:
+  tala_certbot_www:
+  tala_letsencrypt:
+

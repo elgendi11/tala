@@ -1,0 +1,48 @@
+# syntax=docker/dockerfile:1
+FROM node:24-alpine AS builder
+WORKDIR /app
+RUN apk add --no-cache openssl
+
+COPY package.json package-lock.json ./
+COPY apps/api/package.json ./apps/api/package.json
+COPY apps/web/package.json ./apps/web/package.json
+COPY packages/shared-types/package.json ./packages/shared-types/package.json
+COPY packages/shared-validation/package.json ./packages/shared-validation/package.json
+
+RUN npm ci
+
+COPY prisma ./prisma
+COPY packages ./packages
+COPY apps/api ./apps/api
+COPY scripts ./scripts
+
+RUN npx prisma generate --schema=prisma/schema.prisma && \
+    npm --workspace=@tala/api run build
+
+FROM node:24-alpine AS runner
+WORKDIR /app
+ENV NODE_ENV=production
+RUN apk add --no-cache openssl
+
+COPY package.json package-lock.json ./
+COPY apps/api/package.json ./apps/api/package.json
+COPY apps/web/package.json ./apps/web/package.json
+COPY packages/shared-types/package.json ./packages/shared-types/package.json
+COPY packages/shared-validation/package.json ./packages/shared-validation/package.json
+COPY prisma ./prisma
+
+RUN npm ci --omit=dev && \
+    npx prisma generate --schema=prisma/schema.prisma && \
+    npm cache clean --force
+
+COPY --from=builder /app/apps/api/dist ./apps/api/dist
+
+RUN mkdir -p /app/uploads/products && chown -R node:node /app /app/uploads
+USER node
+
+EXPOSE 4000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 4000) + '/api/v1/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+
+CMD ["node", "apps/api/dist/main.js"]
+

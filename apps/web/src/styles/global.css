@@ -1,0 +1,216 @@
+@import './tokens.css';
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
+  font-family: var(--font-active);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  transition: background-color var(--duration-base) var(--ease-luxury),
+              color var(--duration-base) var(--ease-luxury);
+}
+
+h1,
+h2,
+h3,
+h4 {
+  font-weight: 600;
+}
+
+body {
+  background-image:
+    var(--ambient-glow-1),
+    var(--ambient-glow-2),
+    linear-gradient(to right, var(--ambient-grid-color) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--ambient-grid-color) 1px, transparent 1px);
+  background-size: auto, auto, 48px 48px, 48px 48px;
+  background-attachment: fixed;
+  overflow-x: hidden;
+}
+
+/* Tabular Numerals for Financial Precision */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1, 'cv05' 1;
+}
+
+/* Liquid Glass Primitives */
+.glass-panel {
+  position: relative;
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-backdrop);
+  -webkit-backdrop-filter: var(--glass-backdrop);
+  border: 1px solid var(--border-metallic);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-md);
+  transition: border-color var(--duration-base) var(--ease-luxury),
+              background var(--duration-base) var(--ease-luxury),
+              box-shadow var(--duration-base) var(--ease-luxury),
+              transform var(--duration-base) var(--ease-luxury);
+}
+
+.glass-panel::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--glass-reflection);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.glass-panel > * {
+  position: relative;
+  z-index: 1;
+}
+
+.glass-elevated {
+  background: var(--glass-bg-elevated);
+  backdrop-filter: var(--glass-backdrop-heavy);
+  -webkit-backdrop-filter: var(--glass-backdrop-heavy);
+  border: 1px solid var(--border-metallic);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-lg);
+}
+
+.glass-interactive:hover {
+  border-color: var(--border-gold);
+  background: var(--glass-bg-hover);
+  box-shadow: var(--shadow-lg), var(--shadow-interactive-glow);
+  transform: translateY(-2px);
+}
+
+.recessed-glass {
+  position: relative;
+  background: var(--glass-bg-recessed);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-recessed);
+  transition: border-color var(--duration-fast) var(--ease-luxury),
+              box-shadow var(--duration-fast) var(--ease-luxury),
+              transform var(--duration-fast) var(--ease-luxury);
+}
+
+.gold-accent {
+  color: var(--gold-primary);
+}
+
+/* Custom Scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-metallic);
+  border-radius: var(--radius-full);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--gold-secondary);
+}
+
+::selection {
+  background: var(--gold-glow);
+  color: var(--text-primary);
+}
+
+/* Focus Ring */
+:focus-visible {
+  outline: 2px solid var(--gold-primary);
+  outline-offset: 2px;
+}
+
+/* Skeleton Shimmer */
+@keyframes shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.skeleton-line {
+  background: linear-gradient(
+    90deg,
+    var(--skeleton-base) 25%,
+    var(--skeleton-shimmer) 50%,
+    var(--skeleton-base) 75%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.6s infinite linear;
+  border-radius: var(--radius-sm);
+}
+
+/* App Shell Layout */
+.erp-shell {
+  display: flex;
+  min-height: 100vh;
+}
+
+.erp-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  margin-inline-start: var(--sidebar-width);
+  transition: margin-inline-start var(--duration-base) var(--ease-luxury);
+}
+
+.erp-shell.sidebar-collapsed .erp-main {
+  margin-inline-start: var(--sidebar-collapsed);
+}
+
+.erp-content {
+  flex: 1;
+  padding: var(--space-6);
+  max-width: 1600px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+@media (max-width: 1024px) {
+  .erp-main,
+  .erp-shell.sidebar-collapsed .erp-main {
+    margin-inline-start: 0;
+  }
+
+  .erp-content {
+    padding: var(--space-4);
+  }
+}
+
+/* Subtle Page Fade */
+@keyframes fadeSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.module-enter {
+  animation: fadeSlideIn var(--duration-base) var(--ease-luxury);
+}
+
+/* Print Invoice: see components/pos/invoice-document.css (.invoice-print-root) */

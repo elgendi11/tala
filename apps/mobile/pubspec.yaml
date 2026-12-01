@@ -1,0 +1,37 @@
+name: tala_owner_mobile
+description: TALA ERP Executive Owner Companion App — Real-time Sales, Inventory, Reports & Instant Notifications.
+publish_to: 'none'
+version: 1.0.6+7
+
+environment:
+  sdk: '>=3.3.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  http: ^1.2.2
+  shared_preferences: ^2.3.3
+  flutter_local_notifications: ^18.0.1
+  intl: ^0.19.0
+  google_fonts: ^6.2.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+  flutter_launcher_icons: ^0.14.2
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/icon/tala_app_icon.jpg
+    - assets/brand/tala-logo-badge.png
+    - assets/brand/tala-logo-light.png
+    - assets/brand/tala-logo.png
+
+flutter_launcher_icons:
+  android: true
+  ios: false
+  image_path: "assets/brand/tala-logo-badge.png"
+  adaptive_icon_background: "#07080B"
+  adaptive_icon_foreground: "assets/brand/tala-logo-badge.png"

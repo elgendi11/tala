@@ -1,0 +1,31 @@
+{
+  "name": "tala-erp-monorepo",
+  "private": true,
+  "version": "2.0.0",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:api": "npm --workspace=@tala/api run start:dev",
+    "dev:web": "npm --workspace=@tala/web run dev",
+    "build:web": "npm --workspace=@tala/web run build",
+    "typecheck:web": "npm --workspace=@tala/web exec tsc -- --noEmit",
+    "docker:up": "docker compose --env-file .env.production -f docker-compose.prod.yml up -d",
+    "docker:down": "docker compose --env-file .env.production -f docker-compose.prod.yml down",
+    "docker:ps": "docker compose --env-file .env.production -f docker-compose.prod.yml ps",
+    "docker:logs": "docker compose --env-file .env.production -f docker-compose.prod.yml logs --tail=100",
+    "smoke:pilot": "CURL_CA_CERT=infra/nginx/certs/localhost.crt EXPECT_SWAGGER_DISABLED=true BASE_URL=https://localhost:8443 ./scripts/smoke-test.sh",
+    "prisma:generate": "npx prisma generate --schema=prisma/schema.prisma",
+    "prisma:validate": "npx prisma validate --schema=prisma/schema.prisma",
+    "prisma:migrate": "npx prisma migrate dev --schema=prisma/schema.prisma",
+    "prisma:seed": "npx tsx prisma/seed.ts",
+    "bootstrap:admin": "npx tsx scripts/bootstrap-admin.ts"
+  },
+  "devDependencies": {
+    "@prisma/client": "^5.22.0",
+    "prisma": "^5.22.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.6.2"
+  }
+}

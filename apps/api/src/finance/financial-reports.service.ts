@@ -1,0 +1,306 @@
+import { Injectable } from '@nestjs/common';
+import {
+  CashMovementType,
+  ExpenseStatus,
+  FinancialChannel,
+  InvoiceStatus,
+  MovementDirection,
+  ReturnDisposition,
+  RevenueStatus,
+} from '@prisma/client';
+import { Decimal, dMoney } from '../common/decimal.util';
+import { PrismaService } from '../prisma/prisma.service';
+import { AuthenticatedUser } from '../auth/decorators/current-user.decorator';
+import { FinancialReportQueryDto } from './dto/finance.dto';
+
+@Injectable()
+export class FinancialReportsService {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async getCashAndBankBalances(actor: AuthenticatedUser) {
+    const [cashShifts, posPayments, supplierPayments, finMovements] = await Promise.all([
+      this.prisma.cashShift.findMany({
+        where: { storeId: actor.storeId },
+        include: { movements: true },
+      }),
+      this.prisma.payment.findMany({
+        where: { salesInvoice: { storeId: actor.storeId } },
+        include: { paymentMethod: true },
+      }),
+      this.prisma.supplierPayment.findMany({
+        where: { storeId: actor.storeId },
+      }),
+      this.prisma.financialMovement.findMany({
+        where: { storeId: actor.storeId },
+        orderBy: { occurredAt: 'desc' },
+      }),
+    ]);
+
+    // 1. Authoritative Physical Cash Balance from CashShifts & CashMovements
+    let physicalCashBalance = new Decimal(0);
+    for (const shift of cashShifts) {
+      for (const m of shift.movements) {
+        const amt = new Decimal(m.amount.toString());
+        if (
+          m.type === CashMovementType.OPENING_FLOAT ||
+          m.type === CashMovementType.CASH_SALE ||
+          m.type === CashMovementType.CASH_IN
+        ) {
+          physicalCashBalance = physicalCashBalance.plus(amt);
+        } else if (
+          m.type === CashMovementType.CASH_REFUND ||
+          m.type === CashMovementType.CASH_OUT
+        ) {
+          physicalCashBalance = physicalCashBalance.minus(amt);
+        }
+      }
+    }
+
+    // 2. Bank / Non-Cash Balance (strictly isolated from Physical Cash)
+    let bankInflows = new Decimal(0);
+    let bankOutflows = new Decimal(0);
+
+    for (const p of posPayments) {
+      if (!p.paymentMethod.isPhysicalCash) {
+        if (p.isRefund) bankOutflows = bankOutflows.plus(p.amount.toString());
+        else bankInflows = bankInflows.plus(p.amount.toString());
+      }
+    }
+
+    for (const sp of supplierPayments) {
+      if (sp.method.toUpperCase() !== 'CASH') {
+        bankOutflows = bankOutflows.plus(sp.amount.toString());
+      }
+    }
+
+    // Add FinancialMovement BANK entries from Expenses & Manual Revenues (avoiding double-count of POS_PAYMENT)
+    for (const fm of finMovements) {
+      if (fm.channel === FinancialChannel.BANK && fm.sourceType !== 'POS_PAYMENT') {
+        if (fm.direction === MovementDirection.IN) bankInflows = bankInflows.plus(fm.amount.toString());
+        else bankOutflows = bankOutflows.plus(fm.amount.toString());
+      }
+    }
+
+    const bankBalance = dMoney(bankInflows.minus(bankOutflows));
+
+    return {
+      physicalCashBalance: dMoney(physicalCashBalance).toNumber(),
+      bankBalance: bankBalance.toNumber(),
+      bankInflows: dMoney(bankInflows).toNumber(),
+      bankOutflows: dMoney(bankOutflows).toNumber(),
+      recentMovements: finMovements.slice(0, 20),
+    };
+  }
+
+  async getFinancialSummary(actor: AuthenticatedUser, query: FinancialReportQueryDto) {
+    const now = new Date();
+    const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+
+    const dateFilter =
+      query.from || query.to
+        ? {
+            ...(query.from ? { gte: new Date(query.from) } : {}),
+            ...(query.to ? { lte: new Date(query.to) } : {}),
+          }
+        : undefined;
+
+    const [invoices, returns, returnRevEntries, manualRevenues, expenses, suppliers, balances] = await Promise.all([
+      this.prisma.salesInvoice.findMany({
+        where: {
+          storeId: actor.storeId,
+          status: { not: InvoiceStatus.CANCELLED },
+          ...(dateFilter ? { createdAt: dateFilter } : {}),
+        },
+        include: { items: true },
+      }),
+      this.prisma.salesReturn.findMany({
+        where: {
+          storeId: actor.storeId,
+          ...(dateFilter ? { createdAt: dateFilter } : {}),
+        },
+        include: { items: { include: { salesInvoiceItem: true } } },
+      }),
+      this.prisma.revenueEntry.findMany({
+        where: {
+          storeId: actor.storeId,
+          sourceType: 'SALES_RETURN',
+          ...(dateFilter ? { recognizedAt: dateFilter } : {}),
+        },
+      }),
+      this.prisma.revenueEntry.findMany({
+        where: {
+          storeId: actor.storeId,
+          sourceType: { notIn: ['SALES_INVOICE', 'SALES_RETURN'] },
+          status: RevenueStatus.APPROVED,
+          ...(dateFilter ? { recognizedAt: dateFilter } : {}),
+        },
+      }),
+      this.prisma.expense.findMany({
+        where: {
+          storeId: actor.storeId,
+          OR: [
+            {
+              status: {
+                in: [
+                  ExpenseStatus.APPROVED,
+                  ExpenseStatus.PARTIALLY_PAID,
+                  ExpenseStatus.PAID,
+                ],
+              },
+            },
+            { approvedAt: { not: null } },
+          ],
+          ...(dateFilter ? { expenseDate: dateFilter } : {}),
+        },
+        include: { category: true },
+      }),
+      this.prisma.supplier.findMany({
+        where: { isArchived: false },
+      }),
+      this.getCashAndBankBalances(actor),
+    ]);
+
+    // Net Sales & COGS (using Decimal, consistently ex-VAT)
+    let grossSales = new Decimal(0);
+    let salesDiscounts = new Decimal(0);
+    let totalCogs = new Decimal(0);
+    let dailyRevenue = new Decimal(0);
+    let monthlyRevenue = new Decimal(0);
+
+    for (const inv of invoices) {
+      grossSales = grossSales.plus(inv.subtotal.toString());
+      salesDiscounts = salesDiscounts.plus(inv.discountTotal.toString());
+
+      const invNet = new Decimal(inv.subtotal.toString()).minus(inv.discountTotal.toString());
+      if (inv.createdAt >= startOfDay) dailyRevenue = dailyRevenue.plus(invNet);
+      if (inv.createdAt >= startOfMonth) monthlyRevenue = monthlyRevenue.plus(invNet);
+
+      for (const item of inv.items) {
+        totalCogs = totalCogs.plus(
+          new Decimal(item.unitCost.toString()).mul(item.quantity)
+        );
+      }
+    }
+
+    let salesReturnsTotal = new Decimal(0);
+    let returnedResellableCost = new Decimal(0);
+
+    for (const rRev of returnRevEntries) {
+      const netRet = new Decimal(rRev.netAmount.toString()).abs();
+      salesReturnsTotal = salesReturnsTotal.plus(netRet);
+      if (rRev.recognizedAt >= startOfDay) dailyRevenue = dailyRevenue.minus(netRet);
+      if (rRev.recognizedAt >= startOfMonth) monthlyRevenue = monthlyRevenue.minus(netRet);
+    }
+
+    for (const ret of returns) {
+      for (const ri of ret.items) {
+        if (ri.disposition === ReturnDisposition.RESELLABLE && ri.salesInvoiceItem) {
+          returnedResellableCost = returnedResellableCost.plus(
+            new Decimal(ri.salesInvoiceItem.unitCost.toString()).mul(ri.quantity)
+          );
+        }
+      }
+    }
+
+    let otherOperatingRevenue = new Decimal(0);
+    for (const mr of manualRevenues) {
+      const net = new Decimal(mr.netAmount.toString());
+      otherOperatingRevenue = otherOperatingRevenue.plus(net);
+      if (mr.recognizedAt >= startOfDay) dailyRevenue = dailyRevenue.plus(net);
+      if (mr.recognizedAt >= startOfMonth) monthlyRevenue = monthlyRevenue.plus(net);
+    }
+
+    // Operating Expenses (including reversals; never double-counting SupplierPayments)
+    let operatingExpenses = new Decimal(0);
+    let dailyExpenses = new Decimal(0);
+    let monthlyExpenses = new Decimal(0);
+    const categoryTotals = new Map<
+      string,
+      { categoryId: string; name: string; nameAr: string; total: Decimal }
+    >();
+
+    for (const exp of expenses) {
+      const amt = new Decimal(exp.amount.toString());
+      operatingExpenses = operatingExpenses.plus(amt);
+      if (exp.expenseDate >= startOfDay) dailyExpenses = dailyExpenses.plus(amt);
+      if (exp.expenseDate >= startOfMonth) monthlyExpenses = monthlyExpenses.plus(amt);
+
+      const cur = categoryTotals.get(exp.categoryId) ?? {
+        categoryId: exp.categoryId,
+        name: exp.category.name,
+        nameAr: exp.category.nameAr,
+        total: new Decimal(0),
+      };
+      cur.total = cur.total.plus(amt);
+      categoryTotals.set(exp.categoryId, cur);
+    }
+
+    const netSales = dMoney(grossSales.minus(salesDiscounts).minus(salesReturnsTotal));
+    const netCogs = dMoney(totalCogs.minus(returnedResellableCost));
+    // Explicit Formula: Gross Profit = Net Sales - Cost of Goods Sold
+    const grossProfit = dMoney(netSales.minus(netCogs));
+    // Explicit Formula: Operating Result = Gross Profit + Other Operating Revenue - Operating Expenses
+    const operatingResult = dMoney(
+      grossProfit.plus(otherOperatingRevenue).minus(operatingExpenses)
+    );
+
+    const outstandingSupplierLiabilities = dMoney(
+      suppliers.reduce((sum, s) => sum.plus(s.balance.toString()), new Decimal(0))
+    );
+
+    return {
+      currency: 'EGP',
+      formulas: {
+        grossProfit: 'Net Sales - Cost of Goods Sold',
+        operatingResult: 'Gross Profit + Other Operating Revenue - Operating Expenses',
+      },
+      metrics: {
+        dailyRevenue: dMoney(dailyRevenue).toNumber(),
+        dailyExpenses: dMoney(dailyExpenses).toNumber(),
+        monthlyRevenue: dMoney(monthlyRevenue).toNumber(),
+        monthlyExpenses: dMoney(monthlyExpenses).toNumber(),
+        grossSales: dMoney(grossSales).toNumber(),
+        salesDiscounts: dMoney(salesDiscounts).toNumber(),
+        salesReturns: dMoney(salesReturnsTotal).toNumber(),
+        netSales: netSales.toNumber(),
+        cogs: netCogs.toNumber(),
+        grossProfit: grossProfit.toNumber(),
+        otherOperatingRevenue: dMoney(otherOperatingRevenue).toNumber(),
+        operatingExpenses: dMoney(operatingExpenses).toNumber(),
+        operatingResult: operatingResult.toNumber(),
+        outstandingSupplierLiabilities: outstandingSupplierLiabilities.toNumber(),
+        physicalCashBalance: balances.physicalCashBalance,
+        bankBalance: balances.bankBalance,
+      },
+      expenseBreakdown: Array.from(categoryTotals.values()).map((c) => ({
+        categoryId: c.categoryId,
+        name: c.name,
+        nameAr: c.nameAr,
+        total: dMoney(c.total).toNumber(),
+      })),
+    };
+  }
+
+  async exportSummaryCsv(actor: AuthenticatedUser, query: FinancialReportQueryDto): Promise<string> {
+    const summary = await this.getFinancialSummary(actor, query);
+    const m = summary.metrics;
+    const rows = [
+      ['Metric', 'Amount (EGP)'],
+      ['Daily Revenue', m.dailyRevenue.toFixed(2)],
+      ['Daily Expenses', m.dailyExpenses.toFixed(2)],
+      ['Monthly Revenue', m.monthlyRevenue.toFixed(2)],
+      ['Monthly Expenses', m.monthlyExpenses.toFixed(2)],
+      ['Net Sales', m.netSales.toFixed(2)],
+      ['Cost of Goods Sold (COGS)', m.cogs.toFixed(2)],
+      ['Gross Profit', m.grossProfit.toFixed(2)],
+      ['Other Operating Revenue', m.otherOperatingRevenue.toFixed(2)],
+      ['Operating Expenses', m.operatingExpenses.toFixed(2)],
+      ['Operating Result', m.operatingResult.toFixed(2)],
+      ['Physical Cash Balance', m.physicalCashBalance.toFixed(2)],
+      ['Bank Balance', m.bankBalance.toFixed(2)],
+      ['Outstanding Supplier Liabilities', m.outstandingSupplierLiabilities.toFixed(2)],
+    ];
+    return rows.map((r) => r.join(',')).join('\n');
+  }
+}

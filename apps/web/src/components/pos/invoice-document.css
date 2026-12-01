@@ -1,0 +1,334 @@
+/* TALA branded A4 invoice. Fixed px canvas: 794 x 1123 (A4 @ 96dpi). */
+.inv-paper {
+  --inv-gold: #c9971f;
+  --inv-gold-dark: #a97a12;
+  --inv-gold-grad: linear-gradient(180deg, #f2cf6a 0%, #dcab3c 100%);
+  --inv-ink: #1b1b1b;
+  --inv-muted: #6b6b6b;
+  position: relative;
+  width: 794px;
+  height: 1123px;
+  box-sizing: border-box;
+  padding: 64px 48px 48px;
+  background: #ffffff;
+  color: var(--inv-ink);
+  font-family: 'IBM Plex Sans Arabic', 'Inter', -apple-system, 'Segoe UI', sans-serif;
+  overflow: hidden;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+.inv-paper * {
+  box-sizing: border-box;
+}
+.inv-gold-icon {
+  color: var(--inv-gold);
+  flex-shrink: 0;
+}
+.inv-swoosh {
+  position: absolute;
+  width: 300px;
+  height: auto;
+  pointer-events: none;
+}
+.inv-swoosh--tl {
+  top: 0;
+  left: 0;
+}
+.inv-swoosh--br {
+  bottom: 0;
+  right: 0;
+  transform: rotate(180deg);
+}
+
+/* Header */
+.inv-header {
+  position: relative;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 16px;
+}
+.inv-logo {
+  width: 250px;
+  height: 250px;
+  object-fit: contain;
+  margin: -40px 0 -36px -10px;
+}
+.inv-title {
+  text-align: center;
+  padding-right: 8px;
+}
+.inv-title-ar {
+  font-size: 56px;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--inv-gold-dark);
+}
+.inv-title-en {
+  font-size: 26px;
+  letter-spacing: 0.34em;
+  font-weight: 300;
+  color: #444;
+  margin-top: 4px;
+  padding-left: 0.34em;
+}
+.inv-title-line {
+  height: 2px;
+  margin: 14px auto 0;
+  width: 190px;
+  background: linear-gradient(90deg, transparent, var(--inv-gold), transparent);
+}
+.inv-title-meta {
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--inv-muted);
+}
+
+/* Info row */
+.inv-info {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 28px;
+  gap: 24px;
+}
+.inv-client {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding-left: 8px;
+}
+.inv-client-text {
+  text-align: right;
+  flex: 1;
+}
+.inv-label {
+  font-size: 13px;
+  color: var(--inv-muted);
+  direction: rtl;
+}
+.inv-client-name {
+  font-size: 22px;
+  font-weight: 700;
+  margin-top: 2px;
+}
+.inv-client-phone {
+  font-size: 14px;
+  color: var(--inv-muted);
+  margin-top: 3px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.inv-vline {
+  width: 2px;
+  align-self: stretch;
+  min-height: 70px;
+  background: linear-gradient(180deg, transparent, var(--inv-gold), transparent);
+}
+.inv-vline--tall {
+  min-height: 130px;
+}
+.inv-meta-card {
+  width: 340px;
+  padding: 18px 26px;
+  background: #f4f4f4;
+  border-radius: 28px 28px 28px 70px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.inv-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  direction: rtl;
+  text-align: right;
+}
+.inv-meta-value {
+  font-size: 17px;
+  font-weight: 700;
+  direction: ltr;
+  text-align: right;
+}
+.inv-meta-sep {
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--inv-gold), transparent);
+}
+
+/* Table */
+.inv-table {
+  position: relative;
+  width: 100%;
+  margin-top: 40px;
+  border-collapse: separate;
+  border-spacing: 0;
+  border: 1px solid #e4e4e4;
+  border-radius: 18px;
+  overflow: hidden;
+  font-size: 16px;
+}
+.inv-table thead th {
+  background: var(--inv-gold-grad);
+  color: #3a2a05;
+  font-weight: 700;
+  padding: 10px 12px;
+  text-align: center;
+  font-size: 15px;
+  line-height: 1.2;
+}
+.inv-table thead th span {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  opacity: 0.85;
+}
+.inv-table tbody td {
+  padding: 14px 12px;
+  text-align: center;
+  border-top: 1px solid #ececec;
+  border-left: 1px solid #ececec;
+  background: #fff;
+}
+.inv-table tbody tr:nth-child(even) td {
+  background: #f6f6f6;
+}
+.inv-table tbody td:first-child {
+  border-left: none;
+}
+.inv-col-total {
+  width: 21%;
+}
+.inv-col-unit {
+  width: 21%;
+}
+.inv-col-qty {
+  width: 13%;
+}
+.inv-col-idx {
+  width: 9%;
+}
+.inv-table tbody td.inv-col-item {
+  text-align: right;
+}
+.inv-item-main {
+  font-size: 17px;
+  font-weight: 500;
+}
+.inv-item-sub {
+  font-size: 11px;
+  color: var(--inv-muted);
+  margin-top: 2px;
+}
+
+/* Bottom */
+.inv-bottom {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  margin-top: 36px;
+}
+.inv-totals {
+  width: 360px;
+  background: #f4f4f4;
+  border-radius: 24px;
+  overflow: hidden;
+  padding-top: 6px;
+}
+.inv-totals-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 13px 22px;
+  font-size: 15px;
+  border-bottom: 1px solid #e3e3e3;
+}
+.inv-totals-lbl {
+  direction: rtl;
+  color: #222;
+}
+.inv-totals-row--discount .inv-totals-val {
+  color: var(--inv-gold-dark);
+  font-weight: 700;
+}
+.inv-grand {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 16px 22px;
+  background: var(--inv-gold-grad);
+  border-radius: 22px;
+  margin-top: 6px;
+}
+.inv-grand-val {
+  font-size: 25px;
+  font-weight: 800;
+  color: #1a1203;
+}
+.inv-grand-lbl {
+  font-size: 19px;
+  font-weight: 700;
+  color: #2c1f05;
+  text-align: right;
+  line-height: 1.1;
+  direction: rtl;
+}
+.inv-grand-lbl small {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+}
+.inv-thanks {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 6px;
+}
+.inv-thanks-ar {
+  font-size: 22px;
+  font-weight: 700;
+  margin-top: 6px;
+}
+.inv-thanks-en {
+  font-size: 13px;
+  color: #444;
+}
+.inv-thanks-wave {
+  width: 150px;
+  margin-top: 14px;
+}
+
+/* ---------- Print plumbing ---------- */
+.invoice-print-root {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4;
+    margin: 0;
+  }
+  html,
+  body {
+    background: #fff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+  body > *:not(.invoice-print-root) {
+    display: none !important;
+  }
+  .invoice-print-root {
+    display: block !important;
+    position: static;
+    width: 794px;
+    height: 1123px;
+    overflow: hidden;
+  }
+  .invoice-print-root .inv-paper {
+    transform: none !important;
+  }
+}

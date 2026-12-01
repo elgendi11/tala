@@ -1,0 +1,816 @@
+/* ==========================================================================
+   TALA LUXURY BRAND CREST & CINEMATIC OPENING ANIMATIONS
+   ========================================================================== */
+
+/* --- Reusable Brand Medallion / Emblem --- */
+.tala-logo-frame {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  flex-shrink: 0;
+  padding: 2px;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+  background: linear-gradient(
+    145deg,
+    rgba(251, 227, 142, 0.72) 0%,
+    rgba(181, 139, 75, 0.25) 48%,
+    rgba(212, 175, 112, 0.68) 100%
+  );
+  box-shadow:
+    0 6px 20px rgba(0, 0, 0, 0.45),
+    0 0 0 1px rgba(212, 175, 112, 0.18);
+  transition:
+    transform 320ms var(--ease-luxury),
+    box-shadow 320ms var(--ease-luxury),
+    filter 320ms var(--ease-luxury);
+  user-select: none;
+}
+
+.tala-logo-frame--floating {
+  background: transparent;
+  padding: 0;
+  border-radius: 16px;
+  box-shadow: none;
+}
+
+.tala-logo-inner {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  overflow: hidden;
+  background: #07080b;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tala-logo-frame--floating .tala-logo-inner {
+  background: transparent;
+  border-radius: 16px;
+}
+
+.tala-logo-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transform: scale(1.015);
+  transition: transform 420ms var(--ease-luxury);
+}
+
+.tala-logo-frame--floating .tala-logo-img {
+  object-fit: contain;
+  transform: none;
+  filter: drop-shadow(0 6px 18px rgba(212, 175, 112, 0.28));
+}
+
+.tala-logo-frame--glow {
+  box-shadow:
+    0 14px 38px rgba(0, 0, 0, 0.62),
+    0 0 28px rgba(212, 175, 112, 0.26),
+    inset 0 0 0 1px rgba(251, 227, 142, 0.3);
+}
+
+.tala-logo-frame--interactive {
+  cursor: pointer;
+}
+
+.tala-logo-frame--interactive:hover {
+  transform: translateY(-2px) scale(1.04);
+  box-shadow:
+    0 16px 40px rgba(0, 0, 0, 0.65),
+    0 0 32px rgba(212, 175, 112, 0.38);
+}
+
+.tala-logo-frame--interactive:hover .tala-logo-img {
+  transform: scale(1.045);
+}
+
+/* Light-Mode Pearl & Champagne Gold Medallion */
+[data-theme='light'] .tala-logo-frame:not(.tala-logo-frame--floating) {
+  background: linear-gradient(150deg, #FBF0CD 0%, #C79646 48%, #8F6422 100%);
+  box-shadow:
+    0 4px 12px rgba(156, 114, 49, 0.20),
+    0 1px 4px rgba(20, 21, 24, 0.08),
+    0 0 0 1px rgba(156, 114, 49, 0.16);
+}
+
+[data-theme='light'] .tala-logo-frame--glow:not(.tala-logo-frame--floating) {
+  box-shadow:
+    0 6px 18px rgba(156, 114, 49, 0.24),
+    0 2px 6px rgba(20, 21, 24, 0.07),
+    inset 0 0 0 1px rgba(255, 250, 234, 0.85);
+}
+
+[data-theme='light'] .tala-logo-frame--interactive:hover:not(.tala-logo-frame--floating) {
+  box-shadow:
+    0 10px 24px rgba(156, 114, 49, 0.30),
+    0 3px 8px rgba(20, 21, 24, 0.10);
+}
+
+[data-theme='light'] .tala-logo-frame:not(.tala-logo-frame--floating) .tala-logo-inner {
+  background: radial-gradient(circle at 32% 28%, #FFFFFF 0%, #FAF4E6 66%, #ECE0C6 100%);
+  box-shadow:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.96),
+    inset 0 -2px 4px rgba(156, 114, 49, 0.14);
+}
+
+[data-theme='light'] .tala-logo-frame:not(.tala-logo-frame--floating) .tala-logo-img {
+  object-fit: contain;
+  padding: 7%;
+  transform: scale(1);
+  filter: drop-shadow(0 2px 4px rgba(138, 97, 36, 0.22));
+}
+
+[data-theme='light'] .tala-logo-frame--interactive:hover:not(.tala-logo-frame--floating) .tala-logo-img {
+  transform: scale(1.04);
+}
+
+/* Periodic luxury diagonal specular light sheen across logo */
+.tala-logo-sheen {
+  position: absolute;
+  inset: -40%;
+  background: linear-gradient(
+    115deg,
+    transparent 34%,
+    rgba(255, 244, 200, 0.08) 44%,
+    rgba(255, 248, 220, 0.42) 50%,
+    rgba(255, 244, 200, 0.08) 56%,
+    transparent 66%
+  );
+  transform: translateX(-130%) rotate(12deg);
+  pointer-events: none;
+}
+
+.tala-logo-frame--animated .tala-logo-sheen,
+.tala-logo-frame--interactive:hover .tala-logo-sheen {
+  animation: talaSpecSweep 3.8s var(--ease-luxury) infinite;
+}
+
+.tala-logo-frame--pulse-once .tala-logo-sheen {
+  animation: talaSpecSweepOnce 1.15s var(--ease-luxury) forwards;
+}
+
+@keyframes talaSpecSweep {
+  0%,
+  55% {
+    transform: translateX(-130%) rotate(12deg);
+    opacity: 0;
+  }
+  62% {
+    opacity: 1;
+  }
+  92% {
+    transform: translateX(130%) rotate(12deg);
+    opacity: 0.9;
+  }
+  100% {
+    transform: translateX(130%) rotate(12deg);
+    opacity: 0;
+  }
+}
+
+@keyframes talaSpecSweepOnce {
+  0% {
+    transform: translateX(-130%) rotate(12deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(130%) rotate(12deg);
+    opacity: 0;
+  }
+}
+
+/* Ambient halo behind Login card hero emblem */
+.tala-hero-aura {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tala-hero-aura::before {
+  content: '';
+  position: absolute;
+  inset: -16px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    rgba(212, 175, 112, 0.28) 0%,
+    rgba(181, 139, 75, 0.09) 55%,
+    transparent 74%
+  );
+  animation: talaBreatheAura 4.2s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.tala-hero-orbit {
+  position: absolute;
+  inset: -8px;
+  border-radius: 50%;
+  border: 1px dashed rgba(212, 175, 112, 0.32);
+  animation: talaOrbitSlow 22s linear infinite;
+  pointer-events: none;
+}
+
+@keyframes talaBreatheAura {
+  0%,
+  100% {
+    transform: scale(0.95);
+    opacity: 0.68;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+}
+
+/* ==========================================================================
+   LOGIN STAGE LUXURY PRESENTATION
+   ========================================================================== */
+
+.tala-login-stage {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  position: relative;
+  overflow: hidden;
+}
+
+.tala-login-orb {
+  position: fixed;
+  border-radius: 50%;
+  filter: blur(80px);
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0.42;
+  animation: talaOrbDrift 12s ease-in-out infinite alternate;
+}
+
+.tala-login-orb--gold {
+  width: 420px;
+  height: 420px;
+  top: -120px;
+  inset-inline-start: 12%;
+  background: radial-gradient(circle, rgba(212, 175, 112, 0.24), transparent 70%);
+}
+
+.tala-login-orb--bronze {
+  width: 380px;
+  height: 380px;
+  bottom: -140px;
+  inset-inline-end: 10%;
+  background: radial-gradient(circle, rgba(181, 139, 75, 0.18), transparent 70%);
+  animation-delay: -5s;
+}
+
+.tala-login-card {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  max-width: 430px;
+  padding: 34px 32px 30px;
+  border-color: var(--border-gold);
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  animation: talaLoginCardEnter 680ms var(--ease-luxury) both;
+}
+
+@keyframes talaLoginCardEnter {
+  from {
+    opacity: 0;
+    transform: translateY(16px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes talaOrbDrift {
+  0% {
+    transform: translate(0, 0) scale(1);
+  }
+  100% {
+    transform: translate(24px, 18px) scale(1.08);
+  }
+}
+
+/* ==========================================================================
+   FULLSCREEN CINEMATIC LUXURY INTRO & POST-LOGIN OPENING CURTAIN
+   ========================================================================== */
+
+.tala-intro-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  overflow: hidden;
+  background:
+    radial-gradient(circle at 50% 42%, rgba(212, 175, 112, 0.13) 0%, rgba(16, 14, 10, 0.94) 42%, #040507 100%),
+    #040507;
+  color: #f4f0e8;
+  opacity: 1;
+  transform: scale(1);
+  filter: blur(0px);
+  transition:
+    opacity 520ms var(--ease-luxury),
+    transform 560ms var(--ease-luxury),
+    filter 520ms var(--ease-luxury);
+}
+
+.tala-intro-overlay--exiting {
+  opacity: 0;
+  transform: scale(1.045);
+  filter: blur(12px);
+  pointer-events: none;
+}
+
+/* Radial subtle architectural grid texture */
+.tala-intro-grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    radial-gradient(circle at 50% 44%, transparent 0, transparent 220px, rgba(212, 175, 112, 0.045) 221px, transparent 222px),
+    radial-gradient(circle at 50% 44%, transparent 0, transparent 340px, rgba(212, 175, 112, 0.03) 341px, transparent 342px);
+  pointer-events: none;
+  animation: talaGridFadeIn 1.2s ease-out both;
+}
+
+.tala-intro-caustic {
+  position: absolute;
+  width: 560px;
+  height: 560px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    rgba(232, 194, 122, 0.2) 0%,
+    rgba(181, 139, 75, 0.07) 45%,
+    transparent 70%
+  );
+  filter: blur(36px);
+  pointer-events: none;
+  animation: talaCausticPulse 2.6s var(--ease-luxury) both;
+}
+
+/* Rising gold stardust motes */
+.tala-intro-motes {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.tala-mote {
+  position: absolute;
+  border-radius: 50%;
+  background: radial-gradient(circle, #fff3c4 0%, #d4af70 60%, transparent 100%);
+  box-shadow: 0 0 8px rgba(212, 175, 112, 0.75);
+  opacity: 0;
+  animation: talaMoteFloat var(--mote-dur, 2.8s) ease-out var(--mote-delay, 0.2s) forwards;
+}
+
+/* Emblem core container with dual orbital bezels */
+.tala-intro-stage {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  max-width: 520px;
+}
+
+.tala-intro-crest-wrap {
+  position: relative;
+  width: 214px;
+  height: 214px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 28px;
+}
+
+@media (max-width: 520px) {
+  .tala-intro-crest-wrap {
+    width: 176px;
+    height: 176px;
+    margin-bottom: 22px;
+  }
+}
+
+/* Expanding unlock wave (featured especially on login welcome) */
+.tala-intro-shockwave {
+  position: absolute;
+  inset: 8px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(244, 216, 154, 0.75);
+  box-shadow: 0 0 26px rgba(212, 175, 112, 0.45);
+  opacity: 0;
+  animation: talaUnlockWave 1.45s cubic-bezier(0.16, 1, 0.3, 1) 180ms forwards;
+  pointer-events: none;
+}
+
+.tala-intro-shockwave--secondary {
+  animation-delay: 420ms;
+  border-color: rgba(212, 175, 112, 0.45);
+}
+
+/* Outer delicate horology dashed bezel */
+.tala-intro-ring-outer {
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 1px dashed rgba(212, 175, 112, 0.36);
+  opacity: 0;
+  animation:
+    talaRingAppear 900ms var(--ease-luxury) 120ms forwards,
+    talaOrbitSlow 18s linear infinite;
+  pointer-events: none;
+}
+
+/* Conic gradient spinning metallic arc */
+.tala-intro-ring-arc {
+  position: absolute;
+  inset: 6px;
+  border-radius: 50%;
+  padding: 1.5px;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg,
+    rgba(251, 227, 142, 0.92) 52deg,
+    rgba(212, 175, 112, 0.2) 115deg,
+    transparent 160deg,
+    transparent 240deg,
+    rgba(212, 175, 112, 0.6) 295deg,
+    transparent 360deg
+  );
+  -webkit-mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  opacity: 0;
+  animation:
+    talaRingAppear 750ms var(--ease-luxury) 60ms forwards,
+    talaOrbitCounter 4.2s linear infinite;
+  pointer-events: none;
+}
+
+/* Crest entrance + floating jewel depth */
+.tala-intro-crest {
+  position: relative;
+  width: 174px;
+  height: 174px;
+  border-radius: 50%;
+  padding: 3px;
+  background: linear-gradient(
+    140deg,
+    rgba(255, 240, 185, 0.9) 0%,
+    rgba(181, 139, 75, 0.35) 45%,
+    rgba(235, 198, 126, 0.85) 100%
+  );
+  box-shadow:
+    0 24px 64px rgba(0, 0, 0, 0.85),
+    0 0 46px rgba(212, 175, 112, 0.34),
+    inset 0 0 24px rgba(212, 175, 112, 0.25);
+  overflow: hidden;
+  animation: talaCrestReveal 950ms cubic-bezier(0.16, 1, 0.3, 1) 80ms both;
+}
+
+@media (max-width: 520px) {
+  .tala-intro-crest {
+    width: 144px;
+    height: 144px;
+  }
+}
+
+.tala-intro-crest-inner {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  overflow: hidden;
+  background: #07080b;
+}
+
+.tala-intro-crest-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transform: scale(1.02);
+}
+
+/* Signature high-intensity light flare across the splash emblem */
+.tala-intro-crest-sheen {
+  position: absolute;
+  inset: -45%;
+  background: linear-gradient(
+    115deg,
+    transparent 35%,
+    rgba(255, 248, 220, 0.16) 44%,
+    rgba(255, 250, 225, 0.68) 50%,
+    rgba(255, 248, 220, 0.16) 56%,
+    transparent 65%
+  );
+  transform: translateX(-140%) rotate(15deg);
+  animation: talaIntroSweep 1.15s cubic-bezier(0.22, 1, 0.36, 1) 520ms both;
+  pointer-events: none;
+}
+
+/* Gold expanding rule divider */
+.tala-intro-divider {
+  width: 0;
+  height: 1px;
+  margin-bottom: 18px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(212, 175, 112, 0.4) 20%,
+    rgba(251, 227, 142, 0.95) 50%,
+    rgba(212, 175, 112, 0.4) 80%,
+    transparent 100%
+  );
+  animation: talaDividerGrow 700ms var(--ease-luxury) 480ms forwards;
+}
+
+.tala-intro-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 12px;
+  margin-bottom: 12px;
+  border-radius: 999px;
+  background: rgba(212, 175, 112, 0.14);
+  border: 1px solid rgba(212, 175, 112, 0.42);
+  color: #f4d68c;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  opacity: 0;
+  animation: talaTextRise 520ms var(--ease-luxury) 360ms forwards;
+}
+
+.tala-intro-title {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  background: linear-gradient(135deg, #fff3cc 0%, #d4af70 50%, #f0cf85 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  opacity: 0;
+  animation: talaTextRise 640ms var(--ease-luxury) 440ms forwards;
+}
+
+[dir='rtl'] .tala-intro-title {
+  letter-spacing: 0.04em;
+  font-size: 30px;
+}
+
+.tala-intro-subtitle {
+  margin: 8px 0 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  letter-spacing: 0.16em;
+  color: rgba(244, 240, 232, 0.72);
+  opacity: 0;
+  animation: talaTextRise 640ms var(--ease-luxury) 590ms forwards;
+}
+
+[dir='rtl'] .tala-intro-subtitle {
+  letter-spacing: 0.02em;
+  font-size: 13.5px;
+}
+
+.tala-intro-greeting {
+  margin: 6px 0 0;
+  font-size: 21px;
+  font-weight: 600;
+  color: #f4f0e8;
+  opacity: 0;
+  animation: talaTextRise 600ms var(--ease-luxury) 440ms forwards;
+}
+
+.tala-intro-progress-track {
+  margin-top: 26px;
+  width: 180px;
+  height: 2px;
+  border-radius: 999px;
+  background: rgba(244, 240, 232, 0.1);
+  overflow: hidden;
+  opacity: 0;
+  animation: talaRingAppear 400ms ease-out 420ms forwards;
+}
+
+.tala-intro-progress-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #b58b4b, #fbe38e, #d4af70);
+  box-shadow: 0 0 12px rgba(212, 175, 112, 0.75);
+  animation: talaProgressFill var(--intro-duration, 2.0s) cubic-bezier(0.25, 0.9, 0.3, 1) 180ms forwards;
+}
+
+.tala-intro-skip {
+  position: fixed;
+  bottom: 24px;
+  inset-inline-end: 24px;
+  z-index: 3;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(212, 175, 112, 0.28);
+  background: rgba(18, 20, 26, 0.72);
+  backdrop-filter: blur(10px);
+  color: rgba(244, 240, 232, 0.75);
+  font-family: var(--font-active);
+  font-size: 12px;
+  cursor: pointer;
+  opacity: 0;
+  animation: talaRingAppear 400ms ease-out 550ms forwards;
+  transition:
+    color 180ms ease,
+    border-color 180ms ease,
+    background-color 180ms ease;
+}
+
+.tala-intro-skip:hover {
+  color: #fbe38e;
+  border-color: rgba(212, 175, 112, 0.65);
+  background: rgba(28, 30, 38, 0.9);
+}
+
+/* Keyframes */
+@keyframes talaOrbitSlow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes talaOrbitCounter {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes talaGridFadeIn {
+  from {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes talaCausticPulse {
+  0% {
+    opacity: 0;
+    transform: scale(0.65);
+  }
+  55% {
+    opacity: 1;
+    transform: scale(1.04);
+  }
+  100% {
+    opacity: 0.86;
+    transform: scale(1);
+  }
+}
+
+@keyframes talaRingAppear {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes talaUnlockWave {
+  0% {
+    opacity: 0.85;
+    transform: scale(0.86);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.58);
+  }
+}
+
+@keyframes talaCrestReveal {
+  0% {
+    opacity: 0;
+    transform: scale(0.76) translateY(8px);
+    filter: blur(10px) brightness(0.7);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.03) translateY(0);
+    filter: blur(0px) brightness(1.06);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+    filter: blur(0px) brightness(1);
+  }
+}
+
+@keyframes talaIntroSweep {
+  0% {
+    transform: translateX(-140%) rotate(15deg);
+    opacity: 0;
+  }
+  18% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(140%) rotate(15deg);
+    opacity: 0;
+  }
+}
+
+@keyframes talaDividerGrow {
+  from {
+    width: 0;
+    opacity: 0;
+  }
+  to {
+    width: 140px;
+    opacity: 1;
+  }
+}
+
+@keyframes talaTextRise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+    letter-spacing: 0.22em;
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes talaMoteFloat {
+  0% {
+    opacity: 0;
+    transform: translate(0, 12px) scale(0.4);
+  }
+  25% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(var(--mote-dx, 8px), var(--mote-dy, -70px)) scale(0.95);
+  }
+}
+
+@keyframes talaProgressFill {
+  from {
+    width: 0%;
+  }
+  to {
+    width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tala-intro-ring-outer,
+  .tala-intro-ring-arc,
+  .tala-hero-orbit,
+  .tala-hero-aura::before,
+  .tala-logo-frame--animated .tala-logo-sheen,
+  .tala-mote,
+  .tala-login-orb {
+    animation: none !important;
+  }
+  .tala-intro-overlay {
+    transition-duration: 180ms;
+  }
+}
