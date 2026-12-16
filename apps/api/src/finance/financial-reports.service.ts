@@ -11,7 +11,68 @@ import {
 import { Decimal, dMoney } from '../common/decimal.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthenticatedUser } from '../auth/decorators/current-user.decorator';
+import { normalizeDateBounds } from '../reports/dto/reports.dto';
 import { FinancialReportQueryDto } from './dto/finance.dto';
+
+function toMoneyNumber(value: Decimal.Value): number {
+  const num = Number(dMoney(value).toFixed(2));
+  return Object.is(num, -0) ? 0 : num;
+}
+
+function buildDateFilter(from?: string, to?: string) {
+  const { fromDate, toDate } = normalizeDateBounds(from, to);
+  if (!fromDate && !toDate) return undefined;
+  return {
+    ...(fromDate ? { gte: fromDate } : {}),
+    ...(toDate ? { lte: toDate } : {}),
+  };
+}
+
+function computeReturnExVatAndTax(ret: {
+  refundTotal: { toString(): string };
+  items?: {
+    quantity: number;
+    refundAmount: { toString(): string };
+    disposition: ReturnDisposition;
+    salesInvoiceItem?: {
+      quantity: number;
+      taxAmount: { toString(): string };
+      unitCost: { toString(): string };
+    } | null;
+  }[];
+}) {
+  const refundTotal = new Decimal(ret.refundTotal.toString());
+  let exVat = new Decimal(0);
+  let tax = new Decimal(0);
+  let resellableCost = new Decimal(0);
+
+  if (ret.items && ret.items.length > 0) {
+    for (const ri of ret.items) {
+      const lineRefund = new Decimal(ri.refundAmount.toString());
+      const lineTaxRefund =
+        ri.salesInvoiceItem && ri.salesInvoiceItem.quantity > 0
+          ? dMoney(
+              new Decimal(ri.salesInvoiceItem.taxAmount.toString())
+                .div(ri.salesInvoiceItem.quantity)
+                .mul(ri.quantity)
+            )
+          : new Decimal(0);
+
+      exVat = exVat.plus(dMoney(lineRefund.minus(lineTaxRefund)));
+      tax = tax.plus(lineTaxRefund);
+
+      if (ri.disposition === ReturnDisposition.RESELLABLE && ri.salesInvoiceItem) {
+        resellableCost = resellableCost.plus(
+          new Decimal(ri.salesInvoiceItem.unitCost.toString()).mul(ri.quantity)
+        );
+      }
+    }
+  } else {
+    exVat = exVat.plus(refundTotal);
+  }
+
+  return { refundTotal, exVat, tax, resellableCost };
+}
 
 @Injectable()
 export class FinancialReportsService {
@@ -92,20 +153,10 @@ export class FinancialReportsService {
     };
   }
 
-  async getFinancialSummary(actor: AuthenticatedUser, query: FinancialReportQueryDto) {
-    const now = new Date();
-    const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+  async getRevenuesSummary(actor: AuthenticatedUser, query: FinancialReportQueryDto) {
+    const dateFilter = buildDateFilter(query.from, query.to);
 
-    const dateFilter =
-      query.from || query.to
-        ? {
-            ...(query.from ? { gte: new Date(query.from) } : {}),
-            ...(query.to ? { lte: new Date(query.to) } : {}),
-          }
-        : undefined;
-
-    const [invoices, returns, returnRevEntries, manualRevenues, expenses, suppliers, balances] = await Promise.all([
+    const [invoices, returns, manualRevenues] = await Promise.all([
       this.prisma.salesInvoice.findMany({
         where: {
           storeId: actor.storeId,
@@ -117,6 +168,7 @@ export class FinancialReportsService {
       this.prisma.salesReturn.findMany({
         where: {
           storeId: actor.storeId,
+          salesInvoice: { status: { not: InvoiceStatus.CANCELLED } },
           ...(dateFilter ? { createdAt: dateFilter } : {}),
         },
         include: { items: { include: { salesInvoiceItem: true } } },
@@ -124,15 +176,110 @@ export class FinancialReportsService {
       this.prisma.revenueEntry.findMany({
         where: {
           storeId: actor.storeId,
-          sourceType: 'SALES_RETURN',
+          sourceType: { notIn: ['SALES_INVOICE', 'SALES_RETURN'] },
+          status: { in: [RevenueStatus.APPROVED, RevenueStatus.REVERSED] },
           ...(dateFilter ? { recognizedAt: dateFilter } : {}),
         },
+      }),
+    ]);
+
+    let grossSales = new Decimal(0);
+    let discounts = new Decimal(0);
+    let rawTaxCollected = new Decimal(0);
+    let soldCogs = new Decimal(0);
+
+    for (const inv of invoices) {
+      grossSales = grossSales.plus(inv.subtotal.toString());
+      discounts = discounts.plus(inv.discountTotal.toString());
+      rawTaxCollected = rawTaxCollected.plus(inv.taxTotal.toString());
+
+      for (const item of inv.items ?? []) {
+        soldCogs = soldCogs.plus(new Decimal(item.unitCost.toString()).mul(item.quantity));
+      }
+    }
+
+    let returnsTotal = new Decimal(0);
+    let returnsExVat = new Decimal(0);
+    let returnTax = new Decimal(0);
+    let returnedResellableCost = new Decimal(0);
+
+    for (const ret of returns) {
+      const calc = computeReturnExVatAndTax(ret);
+      returnsTotal = returnsTotal.plus(calc.refundTotal);
+      returnsExVat = returnsExVat.plus(calc.exVat);
+      returnTax = returnTax.plus(calc.tax);
+      returnedResellableCost = returnedResellableCost.plus(calc.resellableCost);
+    }
+
+    let otherOperatingRevenue = new Decimal(0);
+    let otherOperatingRevenueCount = 0;
+    for (const mr of manualRevenues) {
+      otherOperatingRevenue = otherOperatingRevenue.plus(mr.netAmount.toString());
+      if (
+        mr.status === RevenueStatus.APPROVED &&
+        mr.sourceType !== 'MANUAL_REVENUE_REVERSAL'
+      ) {
+        otherOperatingRevenueCount += 1;
+      }
+    }
+
+    const netSales = dMoney(grossSales.minus(discounts).minus(returnsExVat));
+    const taxCollected = dMoney(rawTaxCollected.minus(returnTax));
+    const cogs = dMoney(soldCogs.minus(returnedResellableCost));
+    const grossProfit = dMoney(netSales.minus(cogs));
+    const totalNetRevenue = dMoney(netSales.plus(otherOperatingRevenue));
+    const returnRatePct = grossSales.gt(0)
+      ? toMoneyNumber(returnsExVat.div(grossSales).mul(100))
+      : 0;
+
+    return {
+      invoicesCount: invoices.length,
+      returnsCount: returns.length,
+      grossSales: toMoneyNumber(grossSales),
+      discounts: toMoneyNumber(discounts),
+      returnsTotal: toMoneyNumber(returnsTotal),
+      returnsExVat: toMoneyNumber(returnsExVat),
+      returnTax: toMoneyNumber(returnTax),
+      returnRatePct,
+      netSales: toMoneyNumber(netSales),
+      taxCollected: toMoneyNumber(taxCollected),
+      cogs: toMoneyNumber(cogs),
+      grossProfit: toMoneyNumber(grossProfit),
+      otherOperatingRevenue: toMoneyNumber(otherOperatingRevenue),
+      otherOperatingRevenueCount,
+      totalNetRevenue: toMoneyNumber(totalNetRevenue),
+    };
+  }
+
+  async getFinancialSummary(actor: AuthenticatedUser, query: FinancialReportQueryDto) {
+    const now = new Date();
+    const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+
+    const dateFilter = buildDateFilter(query.from, query.to);
+
+    const [invoices, returns, manualRevenues, expenses, suppliers, balances] = await Promise.all([
+      this.prisma.salesInvoice.findMany({
+        where: {
+          storeId: actor.storeId,
+          status: { not: InvoiceStatus.CANCELLED },
+          ...(dateFilter ? { createdAt: dateFilter } : {}),
+        },
+        include: { items: true },
+      }),
+      this.prisma.salesReturn.findMany({
+        where: {
+          storeId: actor.storeId,
+          salesInvoice: { status: { not: InvoiceStatus.CANCELLED } },
+          ...(dateFilter ? { createdAt: dateFilter } : {}),
+        },
+        include: { items: { include: { salesInvoiceItem: true } } },
       }),
       this.prisma.revenueEntry.findMany({
         where: {
           storeId: actor.storeId,
           sourceType: { notIn: ['SALES_INVOICE', 'SALES_RETURN'] },
-          status: RevenueStatus.APPROVED,
+          status: { in: [RevenueStatus.APPROVED, RevenueStatus.REVERSED] },
           ...(dateFilter ? { recognizedAt: dateFilter } : {}),
         },
       }),
@@ -176,7 +323,7 @@ export class FinancialReportsService {
       if (inv.createdAt >= startOfDay) dailyRevenue = dailyRevenue.plus(invNet);
       if (inv.createdAt >= startOfMonth) monthlyRevenue = monthlyRevenue.plus(invNet);
 
-      for (const item of inv.items) {
+      for (const item of inv.items ?? []) {
         totalCogs = totalCogs.plus(
           new Decimal(item.unitCost.toString()).mul(item.quantity)
         );
@@ -186,21 +333,12 @@ export class FinancialReportsService {
     let salesReturnsTotal = new Decimal(0);
     let returnedResellableCost = new Decimal(0);
 
-    for (const rRev of returnRevEntries) {
-      const netRet = new Decimal(rRev.netAmount.toString()).abs();
-      salesReturnsTotal = salesReturnsTotal.plus(netRet);
-      if (rRev.recognizedAt >= startOfDay) dailyRevenue = dailyRevenue.minus(netRet);
-      if (rRev.recognizedAt >= startOfMonth) monthlyRevenue = monthlyRevenue.minus(netRet);
-    }
-
     for (const ret of returns) {
-      for (const ri of ret.items) {
-        if (ri.disposition === ReturnDisposition.RESELLABLE && ri.salesInvoiceItem) {
-          returnedResellableCost = returnedResellableCost.plus(
-            new Decimal(ri.salesInvoiceItem.unitCost.toString()).mul(ri.quantity)
-          );
-        }
-      }
+      const calc = computeReturnExVatAndTax(ret);
+      salesReturnsTotal = salesReturnsTotal.plus(calc.exVat);
+      returnedResellableCost = returnedResellableCost.plus(calc.resellableCost);
+      if (ret.createdAt >= startOfDay) dailyRevenue = dailyRevenue.minus(calc.exVat);
+      if (ret.createdAt >= startOfMonth) monthlyRevenue = monthlyRevenue.minus(calc.exVat);
     }
 
     let otherOperatingRevenue = new Decimal(0);
@@ -240,6 +378,7 @@ export class FinancialReportsService {
     const netCogs = dMoney(totalCogs.minus(returnedResellableCost));
     // Explicit Formula: Gross Profit = Net Sales - Cost of Goods Sold
     const grossProfit = dMoney(netSales.minus(netCogs));
+    const totalNetRevenue = dMoney(netSales.plus(otherOperatingRevenue));
     // Explicit Formula: Operating Result = Gross Profit + Other Operating Revenue - Operating Expenses
     const operatingResult = dMoney(
       grossProfit.plus(otherOperatingRevenue).minus(operatingExpenses)
@@ -256,20 +395,21 @@ export class FinancialReportsService {
         operatingResult: 'Gross Profit + Other Operating Revenue - Operating Expenses',
       },
       metrics: {
-        dailyRevenue: dMoney(dailyRevenue).toNumber(),
-        dailyExpenses: dMoney(dailyExpenses).toNumber(),
-        monthlyRevenue: dMoney(monthlyRevenue).toNumber(),
-        monthlyExpenses: dMoney(monthlyExpenses).toNumber(),
-        grossSales: dMoney(grossSales).toNumber(),
-        salesDiscounts: dMoney(salesDiscounts).toNumber(),
-        salesReturns: dMoney(salesReturnsTotal).toNumber(),
-        netSales: netSales.toNumber(),
-        cogs: netCogs.toNumber(),
-        grossProfit: grossProfit.toNumber(),
-        otherOperatingRevenue: dMoney(otherOperatingRevenue).toNumber(),
-        operatingExpenses: dMoney(operatingExpenses).toNumber(),
-        operatingResult: operatingResult.toNumber(),
-        outstandingSupplierLiabilities: outstandingSupplierLiabilities.toNumber(),
+        dailyRevenue: toMoneyNumber(dailyRevenue),
+        dailyExpenses: toMoneyNumber(dailyExpenses),
+        monthlyRevenue: toMoneyNumber(monthlyRevenue),
+        monthlyExpenses: toMoneyNumber(monthlyExpenses),
+        grossSales: toMoneyNumber(grossSales),
+        salesDiscounts: toMoneyNumber(salesDiscounts),
+        salesReturns: toMoneyNumber(salesReturnsTotal),
+        netSales: toMoneyNumber(netSales),
+        cogs: toMoneyNumber(netCogs),
+        grossProfit: toMoneyNumber(grossProfit),
+        otherOperatingRevenue: toMoneyNumber(otherOperatingRevenue),
+        totalNetRevenue: toMoneyNumber(totalNetRevenue),
+        operatingExpenses: toMoneyNumber(operatingExpenses),
+        operatingResult: toMoneyNumber(operatingResult),
+        outstandingSupplierLiabilities: toMoneyNumber(outstandingSupplierLiabilities),
         physicalCashBalance: balances.physicalCashBalance,
         bankBalance: balances.bankBalance,
       },
@@ -277,7 +417,7 @@ export class FinancialReportsService {
         categoryId: c.categoryId,
         name: c.name,
         nameAr: c.nameAr,
-        total: dMoney(c.total).toNumber(),
+        total: toMoneyNumber(c.total),
       })),
     };
   }

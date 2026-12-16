@@ -269,8 +269,33 @@ function createSalesInMemoryPrisma() {
           const inv = s.salesInvoices.find((i: any) => i.id === where.id && i.storeId === where.storeId);
           return inv ? hydrateInvoice(inv) : null;
         },
-        findMany: async () => s.salesInvoices.map(hydrateInvoice),
-        count: async () => s.salesInvoices.length,
+        findMany: async ({ where }: any = {}) =>
+          s.salesInvoices
+            .filter((i: any) => {
+              if (!where) return true;
+              if (where.storeId && i.storeId !== where.storeId) return false;
+              if (where.status) {
+                if (typeof where.status === 'string' && i.status !== where.status) return false;
+                if (typeof where.status === 'object' && where.status.not && i.status === where.status.not) return false;
+              }
+              if (where.createdAt) {
+                const t = new Date(i.createdAt).getTime();
+                if (where.createdAt.gte && t < new Date(where.createdAt.gte).getTime()) return false;
+                if (where.createdAt.lte && t > new Date(where.createdAt.lte).getTime()) return false;
+              }
+              return true;
+            })
+            .map(hydrateInvoice),
+        count: async ({ where }: any = {}) =>
+          s.salesInvoices.filter((i: any) => {
+            if (!where) return true;
+            if (where.storeId && i.storeId !== where.storeId) return false;
+            if (where.status) {
+              if (typeof where.status === 'string' && i.status !== where.status) return false;
+              if (typeof where.status === 'object' && where.status.not && i.status === where.status.not) return false;
+            }
+            return true;
+          }).length,
         create: async ({ data }: any) => {
           const inv = { id: crypto.randomUUID(), ...data, createdAt: new Date(), updatedAt: new Date() };
           s.salesInvoices.push(inv);
@@ -294,16 +319,31 @@ function createSalesInMemoryPrisma() {
           const k = where.storeId_idempotencyKey;
           return s.salesReturns.find((r: any) => r.storeId === k.storeId && r.idempotencyKey === k.idempotencyKey) || null;
         },
-        findMany: async () =>
-          s.salesReturns.map((r: any) => ({
-            ...r,
-            items: s.salesReturnItems
-              .filter((ri: any) => ri.salesReturnId === r.id)
-              .map((ri: any) => ({
-                ...ri,
-                salesInvoiceItem: s.salesInvoiceItems.find((ii: any) => ii.id === ri.salesInvoiceItemId),
-              })),
-          })),
+        findMany: async ({ where }: any = {}) =>
+          s.salesReturns
+            .filter((r: any) => {
+              if (!where) return true;
+              if (where.storeId && r.storeId !== where.storeId) return false;
+              if (where.createdAt) {
+                const t = new Date(r.createdAt).getTime();
+                if (where.createdAt.gte && t < new Date(where.createdAt.gte).getTime()) return false;
+                if (where.createdAt.lte && t > new Date(where.createdAt.lte).getTime()) return false;
+              }
+              if (where.salesInvoice?.status?.not) {
+                const parent = s.salesInvoices.find((i: any) => i.id === r.salesInvoiceId);
+                if (parent && parent.status === where.salesInvoice.status.not) return false;
+              }
+              return true;
+            })
+            .map((r: any) => ({
+              ...r,
+              items: s.salesReturnItems
+                .filter((ri: any) => ri.salesReturnId === r.id)
+                .map((ri: any) => ({
+                  ...ri,
+                  salesInvoiceItem: s.salesInvoiceItems.find((ii: any) => ii.id === ri.salesInvoiceItemId),
+                })),
+            })),
         create: async ({ data }: any) => {
           const { items, ...fields } = data;
           const sr = { id: crypto.randomUUID(), ...fields, createdAt: new Date() };
@@ -742,5 +782,218 @@ describe('Phase F: POS Checkout, Sales Returns & Cash Shift Reconciliation (Unit
     expect(rep.body.grossProfit).toBe(1800);
     expect(rep.body.paymentBreakdown.CASH).toBe(7340);
     expect(rep.body.paymentBreakdown.CARD).toBe(1780);
+  });
+
+  it('14. GET /v1/invoices & /v1/invoices/:id return returnItems, returnedTotal, netGrandTotal, status filter, and POS RevenueEntry metadata', async () => {
+    // Verify POS RevenueEntry metadata populated on SALES_INVOICE & SALES_RETURN
+    const saleRev = prismaMock.state.revenueEntries.find(
+      (r: any) => r.sourceType === 'SALES_INVOICE' && r.sourceId === cashInvoiceId
+    );
+    expect(saleRev).toBeDefined();
+    expect(saleRev.referenceNumber).toMatch(/^INV-/);
+    expect(saleRev.customerId).toBe(customerId);
+    expect(saleRev.cashShiftId).toBe(shiftId);
+    expect(saleRev.createdById).toBeTruthy();
+    expect(saleRev.paymentMethodCode).toBe('CASH');
+    expect(saleRev.channel).toBe('CASH');
+
+    const retRev = prismaMock.state.revenueEntries.find((r: any) => r.sourceType === 'SALES_RETURN');
+    expect(retRev).toBeDefined();
+    expect(retRev.referenceNumber).toMatch(/^SRET-/);
+    expect(retRev.customerId).toBe(customerId);
+    expect(retRev.cashShiftId).toBe(shiftId);
+    expect(retRev.createdById).toBeTruthy();
+    expect(retRev.paymentMethodCode).toBe('CASH');
+    expect(retRev.channel).toBe('CASH');
+
+    // Split payment invoice -> paymentMethodCode = 'SPLIT', channel = null
+    const splitRev = prismaMock.state.revenueEntries.find(
+      (r: any) => r.sourceType === 'SALES_INVOICE' && r.paymentMethodCode === 'SPLIT'
+    );
+    expect(splitRev).toBeDefined();
+    expect(splitRev.channel).toBeNull();
+
+    // GET /v1/invoices enriches returnedTotal & netGrandTotal and includes items[].returnItems
+    const listRes = await request(app.getHttpServer())
+      .get('/api/v1/invoices')
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .expect(200);
+
+    const returnedInv = listRes.body.items.find((i: any) => i.id === cashInvoiceId);
+    expect(returnedInv).toBeDefined();
+    expect(returnedInv.status).toBe('RETURNED');
+    expect(returnedInv.returnedTotal).toBe(2280);
+    expect(returnedInv.netGrandTotal).toBe(0);
+    expect(Array.isArray(returnedInv.items[0].returnItems)).toBe(true);
+    expect(returnedInv.items[0].returnItems.length).toBe(2);
+
+    const completedInv = listRes.body.items.find((i: any) => i.status === 'COMPLETED');
+    expect(completedInv.returnedTotal).toBe(0);
+    expect(completedInv.netGrandTotal).toBe(Number(completedInv.grandTotal));
+
+    // GET /v1/invoices/:id also returns returnedTotal & netGrandTotal
+    const detailRes = await request(app.getHttpServer())
+      .get(`/api/v1/invoices/${cashInvoiceId}`)
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .expect(200);
+    expect(detailRes.body.returnedTotal).toBe(2280);
+    expect(detailRes.body.netGrandTotal).toBe(0);
+
+    // Status filter works and validates invalid enum
+    const filteredReturned = await request(app.getHttpServer())
+      .get('/api/v1/invoices?status=RETURNED')
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .expect(200);
+    expect(filteredReturned.body.items.length).toBe(1);
+    expect(filteredReturned.body.items[0].id).toBe(cashInvoiceId);
+
+    const filteredCompleted = await request(app.getHttpServer())
+      .get('/api/v1/invoices?status=COMPLETED')
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .expect(200);
+    expect(filteredCompleted.body.items.length).toBeGreaterThan(0);
+    expect(filteredCompleted.body.items.every((i: any) => i.status === 'COMPLETED')).toBe(true);
+
+    await request(app.getHttpServer())
+      .get('/api/v1/invoices?status=NOT_A_STATUS')
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .expect(400);
+  });
+
+  it('15. Reconciles final partial-return rounding drift to 0.00 and honors date-only `to` bound on /v1/reports/sales', async () => {
+    // Open a new shift for the rounding test
+    const shift2 = await request(app.getHttpServer())
+      .post('/api/v1/cash-shifts/open')
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .send({ openingCash: 500 })
+      .expect(201);
+
+    // Add a 3-unit non-taxable item whose discounted total (29.00 / 3 = 9.6666...) has repeating decimals
+    const roundProdId = '44444444-4444-4444-8444-444444444444';
+    const roundVarId = '55555555-5555-4555-8555-555555555555';
+    prismaMock.state.products.push({
+      id: roundProdId,
+      categoryId: 'cat-1',
+      name: 'Silk Ribbon',
+      nameAr: 'شريط حرير',
+      purchaseCost: 4,
+      sellingPrice: 10,
+      minSellingPrice: 1,
+      taxRate: 0,
+      isTaxable: false,
+      isArchived: false,
+      isActive: true,
+    });
+    prismaMock.state.variants.push({
+      id: roundVarId,
+      productId: roundProdId,
+      sku: 'TL-RBN-3',
+      variantName: 'Default',
+      variantNameAr: 'افتراضي',
+      sellingPrice: 10,
+      minSellingPrice: 1,
+      reorderPoint: 1,
+      isActive: true,
+    });
+    prismaMock.state.prices.push({
+      id: 'pr-round',
+      variantId: roundVarId,
+      currency: 'EGP',
+      retailPrice: 10,
+      isActive: true,
+    });
+    prismaMock.state.balances.push({
+      id: 'bal-round',
+      storeId: prismaMock.storeId,
+      variantId: roundVarId,
+      quantity: 5,
+      reservedQty: 0,
+      damagedQty: 0,
+      quarantinedQty: 0,
+      averageCost: 4,
+    });
+
+    // 3 * 10 = 30.00, 3.33% discount = 1.00 -> grandTotal = 29.00
+    const inv = await request(app.getHttpServer())
+      .post('/api/v1/pos/checkout')
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .send({
+        idempotencyKey: 'chk-round-3',
+        cashShiftId: shift2.body.id,
+        discountPercent: 3.33,
+        items: [{ variantId: roundVarId, quantity: 3 }],
+        payments: [{ paymentMethodCode: 'CASH', amount: 29 }],
+      })
+      .expect(201);
+    expect(Number(inv.body.grandTotal)).toBe(29);
+    const invItemId = inv.body.items[0].id;
+
+    // 3 sequential 1-unit returns: 9.67 + 9.67 + 9.66 = 29.00 exact (no 29.01 drift!)
+    const r1 = await request(app.getHttpServer())
+      .post('/api/v1/sales-returns')
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .send({
+        salesInvoiceId: inv.body.id,
+        idempotencyKey: 'ret-round-1',
+        cashShiftId: shift2.body.id,
+        refundMethodCode: 'CASH',
+        items: [{ salesInvoiceItemId: invItemId, quantity: 1, disposition: 'RESELLABLE' }],
+      })
+      .expect(201);
+    expect(Number(r1.body.refundTotal)).toBe(9.67);
+
+    const r2 = await request(app.getHttpServer())
+      .post('/api/v1/sales-returns')
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .send({
+        salesInvoiceId: inv.body.id,
+        idempotencyKey: 'ret-round-2',
+        cashShiftId: shift2.body.id,
+        refundMethodCode: 'CASH',
+        items: [{ salesInvoiceItemId: invItemId, quantity: 1, disposition: 'RESELLABLE' }],
+      })
+      .expect(201);
+    expect(Number(r2.body.refundTotal)).toBe(9.67);
+
+    const r3 = await request(app.getHttpServer())
+      .post('/api/v1/sales-returns')
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .send({
+        salesInvoiceId: inv.body.id,
+        idempotencyKey: 'ret-round-3',
+        cashShiftId: shift2.body.id,
+        refundMethodCode: 'CASH',
+        items: [{ salesInvoiceItemId: invItemId, quantity: 1, disposition: 'RESELLABLE' }],
+      })
+      .expect(201);
+    expect(Number(r3.body.refundTotal)).toBe(9.66);
+
+    const invAfter = await request(app.getHttpServer())
+      .get(`/api/v1/invoices/${inv.body.id}`)
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .expect(200);
+    expect(invAfter.body.status).toBe('RETURNED');
+    expect(invAfter.body.returnedTotal).toBe(29);
+    expect(invAfter.body.netGrandTotal).toBe(0);
+
+    // Date-only `to=YYYY-MM-DD` on /v1/reports/sales includes late-day UTC records
+    const lateDate = new Date('2026-10-20T21:15:00.000Z');
+    const storedInv = prismaMock.state.salesInvoices.find((i: any) => i.id === inv.body.id);
+    storedInv.createdAt = lateDate;
+    for (const r of prismaMock.state.salesReturns.filter((x: any) => x.salesInvoiceId === inv.body.id)) {
+      r.createdAt = lateDate;
+    }
+
+    const dayRep = await request(app.getHttpServer())
+      .get('/api/v1/reports/sales?from=2026-10-20&to=2026-10-20')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(dayRep.body.invoicesCount).toBe(1);
+    expect(dayRep.body.returnsCount).toBe(3);
+    expect(dayRep.body.grossSales).toBe(30);
+    expect(dayRep.body.discounts).toBe(1);
+    expect(dayRep.body.returnsTotal).toBe(29);
+    expect(dayRep.body.returnsExVat).toBe(29);
+    expect(dayRep.body.netSales).toBe(0);
   });
 });

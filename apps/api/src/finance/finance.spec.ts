@@ -23,6 +23,7 @@ function createFinanceInMemoryPrisma() {
     roles: [
       { id: 'r-sa', code: 'SUPER_ADMIN', name: 'Super Admin', nameAr: 'مدير النظام' },
       { id: 'r-staff', code: 'STAFF_FIN', name: 'Finance Clerk', nameAr: 'موظف مالي' },
+      { id: 'r-norev', code: 'NO_REV', name: 'Expense Viewer Only', nameAr: 'مشاهد مصروفات' },
     ],
     permissions: [
       { id: 'p1', code: 'expenses:view' },
@@ -46,6 +47,7 @@ function createFinanceInMemoryPrisma() {
       { roleId: 'r-staff', permissionId: 'p4' },
       { roleId: 'r-staff', permissionId: 'p8' },
       { roleId: 'r-staff', permissionId: 'p9' },
+      { roleId: 'r-norev', permissionId: 'p1' },
     ],
     userRoles: [],
     refreshTokens: [],
@@ -96,6 +98,18 @@ function createFinanceInMemoryPrisma() {
       }
       if (v && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Date)) {
         const val = row[k];
+        const hasOp =
+          'not' in v ||
+          'in' in v ||
+          'notIn' in v ||
+          'lte' in v ||
+          'gte' in v ||
+          'contains' in v;
+        if (!hasOp) {
+          if (!val || typeof val !== 'object') return false;
+          if (!matchWhere(val, v)) return false;
+          continue;
+        }
         if ('not' in v) {
           if (v.not === null && val === null) return false;
           if (v.not !== null && val === v.not) return false;
@@ -324,7 +338,18 @@ function createFinanceInMemoryPrisma() {
         },
       },
       salesInvoice: { findMany: async ({ where }: any) => s.salesInvoices.filter((x: any) => matchWhere(x, where)) },
-      salesReturn: { findMany: async ({ where }: any) => s.salesReturns.filter((x: any) => matchWhere(x, where)) },
+      salesReturn: {
+        findMany: async ({ where }: any) =>
+          s.salesReturns
+            .map((ret: any) => ({
+              ...ret,
+              salesInvoice:
+                ret.salesInvoice ??
+                s.salesInvoices.find((inv: any) => inv.id === ret.salesInvoiceId) ??
+                null,
+            }))
+            .filter((x: any) => matchWhere(x, where)),
+      },
       payment: { findMany: async () => [] },
       supplier: { findMany: async ({ where }: any) => s.suppliers.filter((x: any) => matchWhere(x, where)) },
       supplierPayment: { findMany: async ({ where }: any) => s.supplierPayments.filter((x: any) => matchWhere(x, where)) },
@@ -357,6 +382,7 @@ describe('Phase G: Expenses, Revenue & Financial Management (Unit & HTTP Mock Su
   let dbl: ReturnType<typeof createFinanceInMemoryPrisma>;
   let adminToken: string;
   let staffToken: string;
+  let noRevToken: string;
   let storeBToken: string;
 
   beforeAll(async () => {
@@ -385,6 +411,16 @@ describe('Phase G: Expenses, Revenue & Financial Management (Unit & HTTP Mock Su
         tokenVersion: 1,
       },
       {
+        id: 'u-norev',
+        storeId: dbl.storeA,
+        email: 'norev@tala.test',
+        passwordHash: hash,
+        fullName: 'No Revenue Perm',
+        fullNameAr: 'بدون صلاحية إيرادات',
+        isActive: true,
+        tokenVersion: 1,
+      },
+      {
         id: 'u-storeb',
         storeId: dbl.storeB,
         email: 'storeb@tala.test',
@@ -398,6 +434,7 @@ describe('Phase G: Expenses, Revenue & Financial Management (Unit & HTTP Mock Su
     dbl.state.userRoles.push(
       { userId: 'u-admin', roleId: 'r-sa' },
       { userId: 'u-staff', roleId: 'r-staff' },
+      { userId: 'u-norev', roleId: 'r-norev' },
       { userId: 'u-storeb', roleId: 'r-sa' }
     );
 
@@ -424,6 +461,7 @@ describe('Phase G: Expenses, Revenue & Financial Management (Unit & HTTP Mock Su
 
     adminToken = await login('admin@tala.test');
     staffToken = await login('staff@tala.test');
+    noRevToken = await login('norev@tala.test');
     storeBToken = await login('storeb@tala.test');
   });
 
@@ -539,6 +577,231 @@ describe('Phase G: Expenses, Revenue & Financial Management (Unit & HTTP Mock Su
       .expect(200);
     expect(csv.headers['content-type']).toContain('text/csv');
     expect(csv.text).toContain('Operating Result');
+  });
+
+  it('reconciles /v1/revenues/summary, enforces revenue.view RBAC, nets reversed manual revenue to 0, and honors date-only to bounds', async () => {
+    // 1. RBAC: staff has revenue:view (no financial_reports:view / reports:view) -> 200 on /revenues/summary, 403 on /financial-reports/summary
+    await request(app.getHttpServer())
+      .get('/api/v1/revenues/summary')
+      .set('Authorization', `Bearer ${staffToken}`)
+      .expect(200);
+
+    await request(app.getHttpServer())
+      .get('/api/v1/financial-reports/summary')
+      .set('Authorization', `Bearer ${staffToken}`)
+      .expect(403);
+
+    // User without revenue:view -> 403 on /revenues/summary
+    await request(app.getHttpServer())
+      .get('/api/v1/revenues/summary')
+      .set('Authorization', `Bearer ${noRevToken}`)
+      .expect(403);
+
+    // 2. Seed invoices & returns on 2026-10-15 (late in day UTC to test date-only `to` bound)
+    const inv1Date = new Date('2026-10-15T18:30:00.000Z');
+    const inv2Date = new Date('2026-10-15T19:00:00.000Z');
+    const invCancelledDate = new Date('2026-10-15T19:30:00.000Z');
+    const ret1Date = new Date('2026-10-15T20:00:00.000Z');
+    const ret2Date = new Date('2026-10-15T20:30:00.000Z');
+
+    const inv1Item = { id: 'ii-1', quantity: 4, unitPrice: 100, unitCost: 50, taxAmount: 36, lineTotal: 396 };
+    const inv2Item = { id: 'ii-2', quantity: 2, unitPrice: 50, unitCost: 20, taxAmount: 0, lineTotal: 100 };
+    const inv3Item = { id: 'ii-3', quantity: 1, unitPrice: 999, unitCost: 400, taxAmount: 99.9, lineTotal: 1098.9 };
+
+    dbl.state.salesInvoices.push(
+      {
+        id: 'inv-1',
+        storeId: dbl.storeA,
+        status: 'PARTIALLY_RETURNED',
+        subtotal: 400,
+        discountTotal: 40,
+        taxTotal: 36,
+        grandTotal: 396,
+        createdAt: inv1Date,
+        items: [inv1Item],
+      },
+      {
+        id: 'inv-2',
+        storeId: dbl.storeA,
+        status: 'PARTIALLY_RETURNED',
+        subtotal: 100,
+        discountTotal: 0,
+        taxTotal: 0,
+        grandTotal: 100,
+        createdAt: inv2Date,
+        items: [inv2Item],
+      },
+      {
+        id: 'inv-cancelled',
+        storeId: dbl.storeA,
+        status: 'CANCELLED',
+        subtotal: 999,
+        discountTotal: 0,
+        taxTotal: 99.9,
+        grandTotal: 1098.9,
+        createdAt: invCancelledDate,
+        items: [inv3Item],
+      }
+    );
+
+    dbl.state.salesReturns.push(
+      {
+        id: 'ret-1',
+        storeId: dbl.storeA,
+        salesInvoiceId: 'inv-1',
+        refundTotal: 99,
+        createdAt: ret1Date,
+        items: [
+          {
+            id: 'ri-1',
+            quantity: 1,
+            refundAmount: 99,
+            disposition: 'RESELLABLE',
+            salesInvoiceItem: inv1Item,
+          },
+        ],
+      },
+      {
+        id: 'ret-2',
+        storeId: dbl.storeA,
+        salesInvoiceId: 'inv-2',
+        refundTotal: 50,
+        createdAt: ret2Date,
+        items: [
+          {
+            id: 'ri-2',
+            quantity: 1,
+            refundAmount: 50,
+            disposition: 'DAMAGED',
+            salesInvoiceItem: inv2Item,
+          },
+        ],
+      },
+      {
+        id: 'ret-cancelled-parent',
+        storeId: dbl.storeA,
+        salesInvoiceId: 'inv-cancelled',
+        refundTotal: 1098.9,
+        createdAt: ret2Date,
+        items: [
+          {
+            id: 'ri-3',
+            quantity: 1,
+            refundAmount: 1098.9,
+            disposition: 'RESELLABLE',
+            salesInvoiceItem: inv3Item,
+          },
+        ],
+      }
+    );
+
+    // 3. Create active manual revenue on 2026-10-15, a PENDING_APPROVAL revenue (excluded), and a manual revenue that is reversed (must net to 0)
+    await request(app.getHttpServer())
+      .post('/api/v1/revenues')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        revenueCategoryId: dbl.revCatStyling,
+        payerName: 'Oct Client',
+        netAmount: 500,
+        taxAmount: 0,
+        channel: 'BANK',
+        paymentMethodCode: 'BANK_TRANSFER',
+        recognizedAt: '2026-10-15T21:00:00.000Z',
+      })
+      .expect(201);
+
+    await request(app.getHttpServer())
+      .post('/api/v1/revenues')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        revenueCategoryId: dbl.revCatStyling,
+        payerName: 'Pending Client',
+        netAmount: 999,
+        taxAmount: 0,
+        channel: 'BANK',
+        paymentMethodCode: 'BANK_TRANSFER',
+        requiresApproval: true,
+        recognizedAt: '2026-10-15T21:05:00.000Z',
+      })
+      .expect(201);
+
+    const revTarget = await request(app.getHttpServer())
+      .post('/api/v1/revenues')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        revenueCategoryId: dbl.revCatStyling,
+        payerName: 'Reversed Client',
+        netAmount: 300,
+        taxAmount: 0,
+        channel: 'BANK',
+        paymentMethodCode: 'BANK_TRANSFER',
+      })
+      .expect(201);
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/revenues/${revTarget.body.id}/reverse`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ reason: 'Duplicate billing' })
+      .expect(201);
+
+    // 4. All-time /v1/revenues/summary: reversed +300/-300 nets to 0 (total manual = 1500 + 500 = 2000)
+    const allSummary = await request(app.getHttpServer())
+      .get('/api/v1/revenues/summary')
+      .set('Authorization', `Bearer ${staffToken}`)
+      .expect(200);
+
+    expect(allSummary.body).toEqual({
+      invoicesCount: 2,
+      returnsCount: 2,
+      grossSales: 500,
+      discounts: 40,
+      returnsTotal: 149,
+      returnsExVat: 140,
+      returnTax: 9,
+      returnRatePct: 28,
+      netSales: 320,
+      taxCollected: 27,
+      cogs: 190,
+      grossProfit: 130,
+      otherOperatingRevenue: 2000,
+      otherOperatingRevenueCount: 2,
+      totalNetRevenue: 2320,
+    });
+
+    // 5. /v1/financial-reports/summary reconciles identically & includes totalNetRevenue
+    const finSummary = await request(app.getHttpServer())
+      .get('/api/v1/financial-reports/summary')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+
+    expect(finSummary.body.metrics.grossSales).toBe(500);
+    expect(finSummary.body.metrics.salesDiscounts).toBe(40);
+    expect(finSummary.body.metrics.salesReturns).toBe(140);
+    expect(finSummary.body.metrics.netSales).toBe(320);
+    expect(finSummary.body.metrics.cogs).toBe(190);
+    expect(finSummary.body.metrics.grossProfit).toBe(130);
+    expect(finSummary.body.metrics.otherOperatingRevenue).toBe(2000);
+    expect(finSummary.body.metrics.totalNetRevenue).toBe(2320);
+
+    // 6. Date-only `from=2026-10-15&to=2026-10-15` includes late-day UTC records on both summary & ledger
+    const daySummary = await request(app.getHttpServer())
+      .get('/api/v1/revenues/summary?from=2026-10-15&to=2026-10-15')
+      .set('Authorization', `Bearer ${staffToken}`)
+      .expect(200);
+
+    expect(daySummary.body.invoicesCount).toBe(2);
+    expect(daySummary.body.returnsCount).toBe(2);
+    expect(daySummary.body.grossSales).toBe(500);
+    expect(daySummary.body.netSales).toBe(320);
+    expect(daySummary.body.otherOperatingRevenue).toBe(500);
+    expect(daySummary.body.otherOperatingRevenueCount).toBe(1);
+    expect(daySummary.body.totalNetRevenue).toBe(820);
+
+    const dayList = await request(app.getHttpServer())
+      .get('/api/v1/revenues?from=2026-10-15&to=2026-10-15')
+      .set('Authorization', `Bearer ${staffToken}`)
+      .expect(200);
+    expect(dayList.body.items.some((r: any) => r.payerName === 'Oct Client')).toBe(true);
   });
 });
 

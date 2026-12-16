@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import {
   CashMovementType,
+  FinancialChannel,
   InvoiceStatus,
   ReturnDisposition,
   ShiftStatus,
@@ -18,6 +19,7 @@ import { InventoryService } from '../inventory/inventory.service';
 import { RealtimeEventsService } from '../realtime/realtime-events.service';
 import { AuthenticatedUser } from '../auth/decorators/current-user.decorator';
 import { buildPhoneSearchTerms, toAsciiDigits } from '../customers/phone.util';
+import { normalizeDateBounds } from '../reports/dto/reports.dto';
 import {
   CreateSalesReturnDto,
   ListInvoicesQueryDto,
@@ -33,6 +35,27 @@ export class SalesReturnsService {
     @Optional() private readonly realtimeEvents?: RealtimeEventsService
   ) {}
 
+  private enrichInvoiceWithReturnTotals<
+    T extends {
+      grandTotal: { toString(): string };
+      returns?: { refundTotal: { toString(): string } }[];
+    },
+  >(inv: T) {
+    const returnedDec = (inv.returns ?? []).reduce(
+      (sum, ret) => sum.plus(ret.refundTotal.toString()),
+      new Decimal(0)
+    );
+    const returnedNum = Number(dMoney(returnedDec).toFixed(2));
+    const netNum = Number(
+      dMoney(Decimal.max(0, new Decimal(inv.grandTotal.toString()).minus(returnedDec))).toFixed(2)
+    );
+    return {
+      ...inv,
+      returnedTotal: Object.is(returnedNum, -0) ? 0 : returnedNum,
+      netGrandTotal: Object.is(netNum, -0) ? 0 : netNum,
+    };
+  }
+
   async listInvoices(actor: AuthenticatedUser, query: ListInvoicesQueryDto) {
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
@@ -44,6 +67,7 @@ export class SalesReturnsService {
 
     const where = {
       storeId: actor.storeId,
+      ...(query.status ? { status: query.status } : {}),
       ...(search
         ? {
             OR: [
@@ -67,7 +91,7 @@ export class SalesReturnsService {
         orderBy: { createdAt: 'desc' },
         include: {
           customer: true,
-          items: { include: { variant: { include: { product: true } } } },
+          items: { include: { variant: { include: { product: true } }, returnItems: true } },
           payments: { include: { paymentMethod: true } },
           returns: { include: { items: true } },
         },
@@ -75,7 +99,10 @@ export class SalesReturnsService {
       this.prisma.salesInvoice.count({ where }),
     ]);
 
-    return { items, meta: { page, limit, total } };
+    return {
+      items: items.map((inv) => this.enrichInvoiceWithReturnTotals(inv)),
+      meta: { page, limit, total },
+    };
   }
 
   async getInvoice(actor: AuthenticatedUser, id: string) {
@@ -89,7 +116,7 @@ export class SalesReturnsService {
       },
     });
     if (!inv) throw new NotFoundException('Sales invoice not found');
-    return inv;
+    return this.enrichInvoiceWithReturnTotals(inv);
   }
 
   listReturns(actor: AuthenticatedUser) {
@@ -176,6 +203,8 @@ export class SalesReturnsService {
 
       // Validate quantities against sold - previously returned
       const returningQtyByItem = new Map<string, number>();
+      const returningRefundByItem = new Map<string, Decimal>();
+      const returningTaxByItem = new Map<string, Decimal>();
 
       for (const reqItem of dto.items) {
         const invItem = invoice.items.find((i) => i.id === reqItem.salesInvoiceItemId);
@@ -195,13 +224,56 @@ export class SalesReturnsService {
           );
         }
 
-        returningQtyByItem.set(invItem.id, pendingThisReq + reqItem.quantity);
-
-        // Calculate exact proportional refund from original invoice lineTotal & taxAmount
+        // Calculate exact proportional refund from original invoice lineTotal & taxAmount.
+        // On the final remaining quantity, reconcile against remaining lineTotal & taxAmount
+        // to eliminate cumulative 0.01 rounding drift across multiple partial returns.
         const perUnitTotal = new Decimal(invItem.lineTotal.toString()).div(invItem.quantity);
         const perUnitTax = new Decimal(invItem.taxAmount.toString()).div(invItem.quantity);
-        const lineRefund = dMoney(perUnitTotal.mul(reqItem.quantity));
-        const lineTaxRefund = dMoney(perUnitTax.mul(reqItem.quantity));
+        let lineRefund: Decimal;
+        let lineTaxRefund: Decimal;
+
+        if (reqItem.quantity === maxReturnable) {
+          const prevRefundedDb = invItem.returnItems.reduce(
+            (sum, r) => sum.plus(r.refundAmount.toString()),
+            new Decimal(0)
+          );
+          const prevRefundedThisReq = returningRefundByItem.get(invItem.id) ?? new Decimal(0);
+          const prevTaxRefundedDb = invItem.returnItems.reduce(
+            (sum, r) => sum.plus(dMoney(perUnitTax.mul(r.quantity))),
+            new Decimal(0)
+          );
+          const prevTaxRefundedThisReq = returningTaxByItem.get(invItem.id) ?? new Decimal(0);
+
+          lineRefund = dMoney(
+            Decimal.max(
+              0,
+              new Decimal(invItem.lineTotal.toString())
+                .minus(prevRefundedDb)
+                .minus(prevRefundedThisReq)
+            )
+          );
+          lineTaxRefund = dMoney(
+            Decimal.max(
+              0,
+              new Decimal(invItem.taxAmount.toString())
+                .minus(prevTaxRefundedDb)
+                .minus(prevTaxRefundedThisReq)
+            )
+          );
+        } else {
+          lineRefund = dMoney(perUnitTotal.mul(reqItem.quantity));
+          lineTaxRefund = dMoney(perUnitTax.mul(reqItem.quantity));
+        }
+
+        returningQtyByItem.set(invItem.id, pendingThisReq + reqItem.quantity);
+        returningRefundByItem.set(
+          invItem.id,
+          (returningRefundByItem.get(invItem.id) ?? new Decimal(0)).plus(lineRefund)
+        );
+        returningTaxByItem.set(
+          invItem.id,
+          (returningTaxByItem.get(invItem.id) ?? new Decimal(0)).plus(lineTaxRefund)
+        );
 
         totalRefund = totalRefund.plus(lineRefund);
         totalTaxRefund = totalTaxRefund.plus(lineTaxRefund);
@@ -280,8 +352,17 @@ export class SalesReturnsService {
       await tx.revenueEntry.create({
         data: {
           storeId: actor.storeId,
+          customerId: invoice.customerId ?? null,
+          createdById: actor.id,
+          approvedById: actor.id,
+          cashShiftId: activeShiftId,
           sourceType: 'SALES_RETURN',
           sourceId: createdReturn.id,
+          referenceNumber: returnNumber,
+          paymentMethodCode: refundMethodCode,
+          channel: refundMethod.isPhysicalCash
+            ? FinancialChannel.CASH
+            : FinancialChannel.BANK,
           netAmount: netRevenueReversal.neg().toNumber(),
           taxAmount: totalTaxRefund.neg().toNumber(),
           grossAmount: totalRefund.neg().toNumber(),
@@ -357,12 +438,13 @@ export class SalesReturnsService {
   }
 
   async getSalesReport(actor: AuthenticatedUser, query: SalesReportQueryDto) {
+    const { fromDate, toDate } = normalizeDateBounds(query.from, query.to);
     const dateFilter =
-      query.from || query.to
+      fromDate || toDate
         ? {
             createdAt: {
-              ...(query.from ? { gte: new Date(query.from) } : {}),
-              ...(query.to ? { lte: new Date(query.to) } : {}),
+              ...(fromDate ? { gte: fromDate } : {}),
+              ...(toDate ? { lte: toDate } : {}),
             },
           }
         : {};
@@ -380,7 +462,11 @@ export class SalesReturnsService {
         },
       }),
       this.prisma.salesReturn.findMany({
-        where: { storeId: actor.storeId, ...dateFilter },
+        where: {
+          storeId: actor.storeId,
+          salesInvoice: { status: { not: InvoiceStatus.CANCELLED } },
+          ...dateFilter,
+        },
         include: { items: { include: { salesInvoiceItem: true } } },
       }),
     ]);

@@ -39,6 +39,8 @@ interface InvoicePreviewModalProps {
   vat: number;
   discount: number;
   total: number;
+  returnedTotal?: number;
+  netGrandTotal?: number;
   /** Invoice date; defaults to now. */
   date?: Date | string;
 }
@@ -58,10 +60,17 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
   vat,
   discount,
   total,
+  returnedTotal = 0,
+  netGrandTotal,
   date,
 }) => {
   const { lang, formatMoney, t, storeName, storeNameAr, taxNumber } = useApp();
   const displayStore = (lang === 'ar' ? storeNameAr : storeName) || undefined;
+  const resolvedReturnedTotal = Math.max(0, Number(returnedTotal) || 0);
+  const resolvedNetGrandTotal =
+    netGrandTotal !== undefined && netGrandTotal !== null
+      ? Math.max(0, Number(netGrandTotal) || 0)
+      : Math.max(0, total - resolvedReturnedTotal);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(0.7);
@@ -95,8 +104,22 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
       discount,
       vat,
       total,
+      returnedTotal: resolvedReturnedTotal,
+      netGrandTotal: resolvedNetGrandTotal,
     }),
-    [invoiceNo, stableDate, clientName, clientPhone, lines, subtotal, discount, vat, total],
+    [
+      invoiceNo,
+      stableDate,
+      clientName,
+      clientPhone,
+      lines,
+      subtotal,
+      discount,
+      vat,
+      total,
+      resolvedReturnedTotal,
+      resolvedNetGrandTotal,
+    ],
   );
 
   // Hidden print root lives directly under <body> so print CSS can isolate it.
@@ -147,6 +170,8 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
       discount,
       vat,
       total,
+      returnedTotal: resolvedReturnedTotal,
+      netGrandTotal: resolvedNetGrandTotal,
       formatMoney,
       storeName: displayStore,
     });
@@ -170,6 +195,52 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
           {paper}
         </div>
       </div>
+
+      {resolvedReturnedTotal > 0 && (
+        <div
+          className="recessed-glass"
+          style={{
+            marginTop: 14,
+            padding: '12px 16px',
+            borderRadius: 12,
+            borderColor: 'rgba(239, 68, 68, 0.35)',
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+            gap: 12,
+          }}
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+              {t.revenue.originalTotal}
+            </span>
+            <strong className="tabular-nums" style={{ fontSize: 14 }}>
+              {formatMoney(total)}
+            </strong>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <span style={{ fontSize: 11.5, color: 'var(--status-danger)' }}>
+              {t.revenue.invoiceReturns}
+            </span>
+            <strong
+              className="tabular-nums"
+              style={{ fontSize: 14, color: 'var(--status-danger)' }}
+            >
+              -{formatMoney(resolvedReturnedTotal)}
+            </strong>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+              {t.revenue.netAfterReturnFull}
+            </span>
+            <strong
+              className="tabular-nums"
+              style={{ fontSize: 15, color: 'var(--gold-primary)' }}
+            >
+              {formatMoney(resolvedNetGrandTotal)}
+            </strong>
+          </div>
+        </div>
+      )}
 
       <div
         style={{
