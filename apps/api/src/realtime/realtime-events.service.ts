@@ -11,7 +11,28 @@ export type RealtimeEventType =
   | 'INVENTORY_UPDATED'
   | 'CASH_SHIFT_UPDATED'
   | 'OFFER_UPDATED'
-  | 'CHAT_MESSAGE';
+  | 'PRODUCT_UPDATED'
+  | 'CHAT_MESSAGE'
+  | 'CHAT_TYPING';
+
+const MANAGEMENT_ROLES = new Set([
+  'OWNER',
+  'SUPER_ADMIN',
+  'STORE_MANAGER',
+  'ACCOUNTANT',
+]);
+
+const OPERATIONAL_STAFF_EVENT_TYPES = new Set<RealtimeEventType>([
+  'PRODUCT_UPDATED',
+  'OFFER_UPDATED',
+  'INVENTORY_UPDATED',
+  'GOODS_RECEIVED',
+  'SALE_COMPLETED',
+  'SALE_RETURNED',
+  'CASH_SHIFT_UPDATED',
+  'CHAT_MESSAGE',
+  'CHAT_TYPING',
+]);
 
 export interface StoreRealtimeEvent {
   id: string;
@@ -55,8 +76,28 @@ export class RealtimeEventsService {
     return event;
   }
 
-  private isVisibleToUser(ev: StoreRealtimeEvent, userId?: string): boolean {
-    if (ev.type !== 'CHAT_MESSAGE') return true;
+  emitTransient(input: EmitStoreEventInput): StoreRealtimeEvent {
+    const event: StoreRealtimeEvent = {
+      ...input,
+      id: crypto.randomUUID(),
+      createdAt: new Date().toISOString(),
+    };
+    this.stream$.next(event);
+    return event;
+  }
+
+  private isVisibleToUser(
+    ev: StoreRealtimeEvent,
+    userId?: string,
+    roles?: string[]
+  ): boolean {
+    const isManagement =
+      Array.isArray(roles) && roles.some((role) => MANAGEMENT_ROLES.has(role));
+    if (!isManagement && !OPERATIONAL_STAFF_EVENT_TYPES.has(ev.type)) {
+      return false;
+    }
+
+    if (ev.type !== 'CHAT_MESSAGE' && ev.type !== 'CHAT_TYPING') return true;
     const recipientId = ev.meta?.recipientId as string | null | undefined;
     if (!recipientId) return true;
     if (!userId) return false;
@@ -64,16 +105,25 @@ export class RealtimeEventsService {
     return recipientId === userId || senderId === userId;
   }
 
-  getRecent(storeId: string, limit = 30, userId?: string): StoreRealtimeEvent[] {
+  getRecent(
+    storeId: string,
+    limit = 30,
+    userId?: string,
+    roles?: string[]
+  ): StoreRealtimeEvent[] {
     const list = (this.recentByStore.get(storeId) ?? []).filter((ev) =>
-      this.isVisibleToUser(ev, userId)
+      this.isVisibleToUser(ev, userId, roles)
     );
     return list.slice(0, Math.min(Math.max(1, limit), MAX_RECENT_PER_STORE));
   }
 
-  getStoreSseStream(storeId: string, userId?: string): Observable<MessageEvent> {
+  getStoreSseStream(
+    storeId: string,
+    userId?: string,
+    roles?: string[]
+  ): Observable<MessageEvent> {
     const events$ = this.stream$.pipe(
-      filter((ev) => ev.storeId === storeId && this.isVisibleToUser(ev, userId)),
+      filter((ev) => ev.storeId === storeId && this.isVisibleToUser(ev, userId, roles)),
       map(
         (ev): MessageEvent => ({
           id: ev.id,

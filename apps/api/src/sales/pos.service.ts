@@ -51,7 +51,7 @@ export class PosService {
       include: {
         product: { include: { category: true, brand: true, images: true } },
         barcodes: true,
-        prices: { where: { isActive: true }, take: 1 },
+        prices: { where: { isActive: true }, orderBy: { effectiveAt: 'desc' }, take: 1 },
         inventoryBalances: { where: { storeId: actor.storeId } },
       },
     });
@@ -234,7 +234,7 @@ export class PosService {
           where: { id: item.variantId },
           include: {
             product: true,
-            prices: { where: { isActive: true }, take: 1 },
+            prices: { where: { isActive: true }, orderBy: { effectiveAt: 'desc' }, take: 1 },
           },
         });
         if (!variant || !variant.isActive || variant.product.isArchived) {
