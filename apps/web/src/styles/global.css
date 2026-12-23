@@ -214,3 +214,39 @@ body {
 }
 
 /* Print Invoice: see components/pos/invoice-document.css (.invoice-print-root) */
+
+/* ==========================================================================
+   LIGHT MODE — VODAFONE RED × COOL GREY × PURE WHITE OVERRIDES
+   ========================================================================== */
+
+[data-theme='light'] .glass-panel {
+  background: #FFFFFF;
+  border-color: #E5E7EB;
+  box-shadow: var(--shadow-md);
+}
+
+[data-theme='light'] .glass-elevated {
+  background: #FFFFFF;
+  border-color: #E5E7EB;
+  box-shadow: var(--shadow-lg);
+}
+
+[data-theme='light'] .glass-interactive:hover {
+  border-color: rgba(230, 0, 0, 0.26);
+  background: #FFFFFF;
+  box-shadow: var(--shadow-lg), 0 6px 20px rgba(230, 0, 0, 0.08);
+}
+
+[data-theme='light'] .recessed-glass {
+  background: #F8F9FA;
+  border-color: #E5E7EB;
+  box-shadow: var(--shadow-recessed);
+}
+
+[data-theme='light'] ::-webkit-scrollbar-thumb {
+  background: #D1D5DB;
+}
+
+[data-theme='light'] ::-webkit-scrollbar-thumb:hover {
+  background: #9CA3AF;
+}

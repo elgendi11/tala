@@ -230,3 +230,29 @@
     padding: 0 var(--space-4);
   }
 }
+
+/* ==========================================================================
+   LIGHT MODE — VODAFONE RED × COOL GREY × PURE WHITE OVERRIDES
+   ========================================================================== */
+
+[data-theme='light'] .sidebar {
+  background: #FFFFFF;
+  border-inline-end-color: #E5E7EB;
+  box-shadow: 2px 0 12px rgba(17, 19, 24, 0.04);
+}
+
+[data-theme='light'] .topbar {
+  background: rgba(255, 255, 255, 0.94);
+  border-bottom-color: #E5E7EB;
+}
+
+[data-theme='light'] .brand-emblem {
+  background: linear-gradient(135deg, #E60000 0%, #CC0000 100%);
+  color: #FFFFFF;
+  box-shadow: 0 6px 18px rgba(230, 0, 0, 0.22);
+}
+
+[data-theme='light'] .nav-item.active > span:first-child {
+  color: #FFFFFF;
+  filter: none;
+}
