@@ -34,7 +34,9 @@ import { formatStatusLabel } from '../utils/i18nFormatters';
 import {
   DeviceLocationInfo,
   getCachedDeviceLocation,
+  subscribeDeviceLocation,
   syncDeviceLocation,
+  syncDeviceLocationDetailed,
 } from '../utils/deviceLocation';
 
 type CompareMode = 'previous_period' | 'previous_week' | 'none';
@@ -49,7 +51,7 @@ function isoDaysAgo(days: number): string {
 }
 
 export const DashboardModule: React.FC = () => {
-  const { t, lang, formatMoney, setActiveModule, setGlobalSearch } = useApp();
+  const { t, lang, formatMoney, setActiveModule, setGlobalSearch, pushNotification } = useApp();
   const { hasPermission } = useAuth();
 
   const [from, setFrom] = useState<string>(isoToday);
@@ -67,11 +69,15 @@ export const DashboardModule: React.FC = () => {
 
   useEffect(() => {
     let active = true;
+    const unsubscribe = subscribeDeviceLocation((loc) => {
+      if (active) setDeviceLoc(loc);
+    });
     syncDeviceLocation(false).then((loc) => {
       if (active && loc) setDeviceLoc(loc);
     });
     return () => {
       active = false;
+      unsubscribe();
     };
   }, []);
 
@@ -79,8 +85,27 @@ export const DashboardModule: React.FC = () => {
     if (syncingLoc) return;
     setSyncingLoc(true);
     try {
-      const loc = await syncDeviceLocation(true);
-      if (loc) setDeviceLoc(loc);
+      const result = await syncDeviceLocationDetailed(true);
+      if (result.location) {
+        setDeviceLoc(result.location);
+        const sourceSuffixEn = result.location.source === 'gps' ? ' (GPS)' : ' (Network)';
+        const sourceSuffixAr = result.location.source === 'gps' ? ' (GPS)' : ' (الشبكة)';
+        pushNotification({
+          title: 'Location Synced',
+          titleAr: 'تمت مزامنة الموقع',
+          message: `${result.location.labelEn}${sourceSuffixEn}`,
+          messageAr: `تم تحديد الموقع: ${result.location.labelAr}${sourceSuffixAr}`,
+          type: 'success',
+        });
+      } else {
+        pushNotification({
+          title: 'Location Unavailable',
+          titleAr: 'تعذر تحديد الموقع',
+          message: result.error || 'Unable to sync device location right now.',
+          messageAr: result.errorAr || 'تعذر مزامنة موقع الجهاز حالياً.',
+          type: 'warning',
+        });
+      }
     } finally {
       setSyncingLoc(false);
     }

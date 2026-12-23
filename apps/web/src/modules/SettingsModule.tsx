@@ -7,7 +7,7 @@ import { PageHeader } from '../components/ui/PageHeader';
 import { Input, Select } from '../components/ui/Input';
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
-import { syncDeviceLocation } from '../utils/deviceLocation';
+import { syncDeviceLocationDetailed } from '../utils/deviceLocation';
 
 interface StoreSettingsApiResponse extends StoreFiscalMeta {
   storeId: string;
@@ -169,23 +169,25 @@ export const SettingsModule: React.FC = () => {
               onClick={async () => {
                 setSyncingLoc(true);
                 try {
-                  const loc = await syncDeviceLocation(true);
-                  if (loc) {
-                    const label = lang === 'ar' ? loc.labelAr : loc.labelEn;
+                  const result = await syncDeviceLocationDetailed(true);
+                  if (result.location) {
+                    const label = lang === 'ar' ? result.location.labelAr : result.location.labelEn;
+                    const sourceSuffixEn = result.location.source === 'gps' ? ' (GPS)' : ' (Network)';
+                    const sourceSuffixAr = result.location.source === 'gps' ? ' (GPS)' : ' (الشبكة)';
                     setStoreAddress(label);
                     pushNotification({
                       title: 'Location Synced',
                       titleAr: 'تمت مزامنة موقع الجهاز',
-                      message: label,
-                      messageAr: `تم تحديد الموقع: ${label}`,
+                      message: `${result.location.labelEn}${sourceSuffixEn}`,
+                      messageAr: `تم تحديد الموقع: ${result.location.labelAr}${sourceSuffixAr}`,
                       type: 'success',
                     });
                   } else {
                     pushNotification({
                       title: 'Location Unavailable',
                       titleAr: 'تعذر تحديد موقع الجهاز',
-                      message: 'Please allow location permission in your browser.',
-                      messageAr: 'يرجى السماح بصلاحية الموقع في المتصفح ثم المحاولة مرة أخرى.',
+                      message: result.error || 'Please allow location permission or check your connection.',
+                      messageAr: result.errorAr || 'يرجى السماح بصلاحية الموقع أو التحقق من الاتصال بالإنترنت.',
                       type: 'warning',
                     });
                   }

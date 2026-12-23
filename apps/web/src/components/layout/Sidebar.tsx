@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   LayoutDashboard,
   ScanBarcode,
@@ -24,6 +24,12 @@ import { useAuth } from '../../context/AuthContext';
 import { ModuleId } from '../../i18n/translations';
 import { Button } from '../ui/Button';
 import { TalaLogo } from '../brand/TalaLogo';
+import {
+  DeviceLocationInfo,
+  getCachedDeviceLocation,
+  subscribeDeviceLocation,
+  syncDeviceLocation,
+} from '../../utils/deviceLocation';
 import './layout.css';
 
 interface NavGroup {
@@ -79,7 +85,31 @@ export const Sidebar: React.FC = () => {
     setMobileMenuOpen,
   } = useApp();
   const { hasPermission } = useAuth();
-  const dynamicStoreSubtitle = (lang === 'ar' ? storeNameAr : storeName) || t.brandSubtitle;
+  const [deviceLoc, setDeviceLoc] = useState<DeviceLocationInfo | null>(() =>
+    getCachedDeviceLocation()
+  );
+
+  useEffect(() => {
+    let active = true;
+    const unsubscribe = subscribeDeviceLocation((loc) => {
+      if (active) setDeviceLoc(loc);
+    });
+    syncDeviceLocation(false).then((loc) => {
+      if (active && loc) setDeviceLoc(loc);
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
+  const syncedLocationLabel = deviceLoc
+    ? lang === 'ar'
+      ? deviceLoc.labelAr
+      : deviceLoc.labelEn
+    : null;
+  const dynamicStoreSubtitle =
+    syncedLocationLabel || (lang === 'ar' ? storeNameAr : storeName) || t.brandSubtitle;
 
   const handleSelect = (id: ModuleId) => {
     setActiveModule(id);
@@ -113,7 +143,18 @@ export const Sidebar: React.FC = () => {
                 >
                   {t.brandName}
                 </span>
-                <span style={{ fontSize: 9.5, letterSpacing: '0.06em', color: 'var(--gold-primary)' }}>
+                <span
+                  title={dynamicStoreSubtitle}
+                  style={{
+                    fontSize: 9.5,
+                    letterSpacing: '0.06em',
+                    color: 'var(--gold-primary)',
+                    maxWidth: 165,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
                   {dynamicStoreSubtitle}
                 </span>
               </div>
