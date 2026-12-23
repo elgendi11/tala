@@ -266,70 +266,72 @@ export const DashboardModule: React.FC = () => {
       />
 
       {/* Executive Control Filter Strip */}
-      <div
-        className="glass-panel"
-        style={{
-          padding: 15,
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
-          gap: 12,
-          alignItems: 'end',
-        }}
-      >
-        <div
-          className="recessed-glass"
-          style={{
-            display: 'inline-flex',
-            gap: 4,
-            padding: 4,
-            borderRadius: 12,
-            flexWrap: 'wrap',
-            alignSelf: 'center',
-            justifySelf: 'start',
-          }}
-        >
-          <Button variant={isTodaySelected ? 'primary' : 'ghost'} size="sm" onClick={() => applyPreset('today')}>
-            {lang === 'ar' ? 'اليوم' : 'Today'}
-          </Button>
-          <Button variant={is7dSelected ? 'primary' : 'ghost'} size="sm" onClick={() => applyPreset('7d')}>
-            {lang === 'ar' ? '٧ أيام' : '7 Days'}
-          </Button>
-          <Button variant={isMonthSelected ? 'primary' : 'ghost'} size="sm" onClick={() => applyPreset('month')}>
-            {lang === 'ar' ? 'هذا الشهر' : 'MTD'}
-          </Button>
+      <div className="exec-command-bar">
+        <div className="exec-cmd-presets-group">
+          <span className="exec-cmd-label">
+            {lang === 'ar' ? 'نطاق سريع' : 'Quick Range'}
+          </span>
+          <div className="exec-preset-track" role="group" aria-label={lang === 'ar' ? 'نطاق سريع' : 'Quick Range'}>
+            <button
+              type="button"
+              className={`exec-preset-pill${isTodaySelected ? ' is-active' : ''}`}
+              onClick={() => applyPreset('today')}
+            >
+              {lang === 'ar' ? 'اليوم' : 'Today'}
+            </button>
+            <button
+              type="button"
+              className={`exec-preset-pill${is7dSelected ? ' is-active' : ''}`}
+              onClick={() => applyPreset('7d')}
+            >
+              {lang === 'ar' ? '٧ أيام' : '7 Days'}
+            </button>
+            <button
+              type="button"
+              className={`exec-preset-pill${isMonthSelected ? ' is-active' : ''}`}
+              onClick={() => applyPreset('month')}
+            >
+              {lang === 'ar' ? 'هذا الشهر' : 'MTD'}
+            </button>
+          </div>
         </div>
-        <Input
-          label={lang === 'ar' ? 'من تاريخ' : 'From'}
-          type="date"
-          value={from}
-          onChange={(e) => setFrom(e.target.value)}
-        />
-        <Input
-          label={lang === 'ar' ? 'إلى تاريخ' : 'To'}
-          type="date"
-          value={to}
-          onChange={(e) => setTo(e.target.value)}
-        />
-        <Select
-          label={lang === 'ar' ? 'فترة المقارنة' : 'Comparison'}
-          value={compareMode}
-          onChange={(e) => setCompareMode(e.target.value as CompareMode)}
-          options={[
-            { value: 'previous_period', label: lang === 'ar' ? 'الفترة السابقة المكافئة' : 'Previous Equivalent Period' },
-            { value: 'previous_week', label: lang === 'ar' ? 'نفس الفترة الأسبوع الماضي' : 'Previous Week' },
-            { value: 'none', label: lang === 'ar' ? 'بدون مقارنة' : 'No Comparison' },
-          ]}
-        />
-        <Select
-          label={lang === 'ar' ? 'نطاق الرسم البياني' : 'Trend Interval'}
-          value={trendGranularity}
-          onChange={(e) => setTrendGranularity(e.target.value as Granularity)}
-          options={[
-            { value: 'daily', label: lang === 'ar' ? 'يومي' : 'Daily' },
-            { value: 'weekly', label: lang === 'ar' ? 'أسبوعي' : 'Weekly' },
-            { value: 'monthly', label: lang === 'ar' ? 'شهري' : 'Monthly' },
-          ]}
-        />
+
+        <div className="exec-cmd-divider" aria-hidden="true" />
+
+        <div className="exec-cmd-fields">
+          <Input
+            label={lang === 'ar' ? 'من تاريخ' : 'From'}
+            type="date"
+            value={from}
+            onChange={(e) => setFrom(e.target.value)}
+          />
+          <Input
+            label={lang === 'ar' ? 'إلى تاريخ' : 'To'}
+            type="date"
+            value={to}
+            onChange={(e) => setTo(e.target.value)}
+          />
+          <Select
+            label={lang === 'ar' ? 'فترة المقارنة' : 'Comparison'}
+            value={compareMode}
+            onChange={(e) => setCompareMode(e.target.value as CompareMode)}
+            options={[
+              { value: 'previous_period', label: lang === 'ar' ? 'الفترة السابقة المكافئة' : 'Previous Equivalent Period' },
+              { value: 'previous_week', label: lang === 'ar' ? 'نفس الفترة الأسبوع الماضي' : 'Previous Week' },
+              { value: 'none', label: lang === 'ar' ? 'بدون مقارنة' : 'No Comparison' },
+            ]}
+          />
+          <Select
+            label={lang === 'ar' ? 'نطاق الرسم البياني' : 'Trend Interval'}
+            value={trendGranularity}
+            onChange={(e) => setTrendGranularity(e.target.value as Granularity)}
+            options={[
+              { value: 'daily', label: lang === 'ar' ? 'يومي' : 'Daily' },
+              { value: 'weekly', label: lang === 'ar' ? 'أسبوعي' : 'Weekly' },
+              { value: 'monthly', label: lang === 'ar' ? 'شهري' : 'Monthly' },
+            ]}
+          />
+        </div>
       </div>
 
       {apiError && (
@@ -438,6 +440,7 @@ export const DashboardModule: React.FC = () => {
                 label={lang === 'ar' ? 'التزامات الموردين القائمة' : 'Supplier Liabilities'}
                 value={formatMoney(kpis.outstandingSupplierLiabilities)}
                 subtitle={lang === 'ar' ? 'رصيد الفرع المستحق' : 'Store unpaid payables'}
+                tone={kpis.outstandingSupplierLiabilities !== 0 ? 'danger' : 'default'}
                 icon={<Truck size={16} />}
               />
             )}

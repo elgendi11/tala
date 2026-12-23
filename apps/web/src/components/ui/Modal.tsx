@@ -1,16 +1,32 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useId } from 'react';
 import { X } from 'lucide-react';
-import { Button } from './Button';
+import './elite-modal.css';
 
 interface ModalProps {
   open: boolean;
   onClose: () => void;
   title: string;
+  subtitle?: string;
+  icon?: React.ReactNode;
+  iconTone?: 'gold' | 'danger' | 'success';
+  footer?: React.ReactNode;
   maxWidth?: number;
   children: React.ReactNode;
 }
 
-export const Modal: React.FC<ModalProps> = ({ open, onClose, title, maxWidth = 560, children }) => {
+export const Modal: React.FC<ModalProps> = ({
+  open,
+  onClose,
+  title,
+  subtitle,
+  icon,
+  iconTone = 'gold',
+  footer,
+  maxWidth = 560,
+  children,
+}) => {
+  const titleId = useId();
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -22,22 +38,54 @@ export const Modal: React.FC<ModalProps> = ({ open, onClose, title, maxWidth = 5
 
   if (!open) return null;
 
+  const iconToneClass =
+    iconTone === 'danger'
+      ? 'elite-modal-icon-box--danger'
+      : iconTone === 'success'
+      ? 'elite-modal-icon-box--success'
+      : '';
+
   return (
-    <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true">
+    <div
+      className="elite-modal-backdrop"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={titleId}
+    >
       <div
-        className="glass-elevated modal-panel"
+        className="elite-modal-panel"
         style={{ maxWidth }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="modal-header">
-          <h3 className="modal-title">{title}</h3>
-          <Button variant="ghost" size="sm" onClick={onClose} aria-label="Close">
+        <div className="elite-modal-header">
+          <div className="elite-modal-header-main">
+            {icon && (
+              <div className={`elite-modal-icon-box ${iconToneClass}`} aria-hidden="true">
+                {icon}
+              </div>
+            )}
+            <div className="elite-modal-title-group">
+              <h3 id={titleId} className="elite-modal-title">
+                {title}
+              </h3>
+              {subtitle && <p className="elite-modal-subtitle">{subtitle}</p>}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="elite-modal-close"
+            onClick={onClose}
+            aria-label="Close"
+          >
             <X size={16} />
-          </Button>
+          </button>
         </div>
-        {children}
+
+        <div className="elite-modal-body">{children}</div>
+
+        {footer && <div className="elite-modal-footer-slot">{footer}</div>}
       </div>
     </div>
   );
 };
-

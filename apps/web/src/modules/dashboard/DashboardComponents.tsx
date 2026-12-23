@@ -2,6 +2,7 @@ import React from 'react';
 import {
   ArrowUpRight,
   ArrowDownRight,
+  Minus,
   CheckCircle2,
   ChevronRight,
   ChevronLeft,
@@ -14,6 +15,7 @@ import { Badge } from '../../components/ui/Badge';
 import { KpiCard } from '../../components/ui/KpiCard';
 import { ActionCenterAlert, KpiComparisonMetric } from './dashboardTypes';
 import { ModuleId } from '../../i18n/translations';
+import './elite-dashboard.css';
 
 interface ExecKpiCardProps {
   label: string;
@@ -22,6 +24,7 @@ interface ExecKpiCardProps {
   comparison?: KpiComparisonMetric | null;
   invertDeltaColor?: boolean;
   accent?: boolean;
+  tone?: 'default' | 'accent' | 'danger';
   icon?: React.ReactNode;
 }
 
@@ -32,48 +35,74 @@ export const ExecKpiCard: React.FC<ExecKpiCardProps> = ({
   comparison,
   invertDeltaColor = false,
   accent = false,
+  tone,
   icon,
 }) => {
   const { lang, formatMoney } = useApp();
   const delta = comparison?.delta ?? null;
   const pct = comparison?.deltaPct ?? null;
-  const isUp = delta !== null ? delta >= 0 : true;
-  const isGood = invertDeltaColor ? !isUp : isUp;
+  const isFlat = delta === 0;
+  const isUp = delta !== null ? delta > 0 : true;
+  const isGood = isFlat ? true : invertDeltaColor ? !isUp : isUp;
   const hasComparison = Boolean(
     comparison && comparison.previous !== null && comparison.previous !== undefined
   );
 
+  const resolvedTone: 'default' | 'accent' | 'danger' =
+    tone ??
+    (accent
+      ? 'accent'
+      : invertDeltaColor || (hasComparison && !isFlat && !isGood)
+      ? 'danger'
+      : 'default');
+
+  const deltaLabel = isFlat
+    ? '—'
+    : pct !== null
+    ? `${pct > 0 ? '+' : ''}${pct}%`
+    : formatMoney(delta ?? 0);
+
+  const prevLabel =
+    hasComparison && comparison && comparison.previous !== null
+      ? `${lang === 'ar' ? 'السابق:' : 'Prev:'} ${formatMoney(comparison.previous)}`
+      : null;
+
   const footer =
     hasComparison || subtitle ? (
-      <div className="exec-kpi-footer">
-        {hasComparison && comparison && comparison.previous !== null && (
+      <div className="elite-kpi-footer">
+        {hasComparison && prevLabel ? (
           <>
             <span
-              className={`tabular-nums exec-delta-pill ${
-                delta === 0
-                  ? 'exec-delta-pill--flat'
+              className={`tabular-nums elite-delta-pill ${
+                isFlat
+                  ? 'elite-delta-pill--flat'
                   : isGood
-                  ? 'exec-delta-pill--good'
-                  : 'exec-delta-pill--bad'
+                  ? 'elite-delta-pill--good'
+                  : 'elite-delta-pill--bad'
               }`}
             >
-              {isUp ? <ArrowUpRight size={12} /> : <ArrowDownRight size={12} />}
-              <span>
-                {pct !== null ? `${pct > 0 ? '+' : ''}${pct}%` : formatMoney(delta ?? 0)}
-              </span>
+              {isFlat ? (
+                <Minus size={11} />
+              ) : isUp ? (
+                <ArrowUpRight size={12} />
+              ) : (
+                <ArrowDownRight size={12} />
+              )}
+              <span>{deltaLabel}</span>
             </span>
-            <span className="tabular-nums exec-kpi-prev">
-              {lang === 'ar' ? 'السابق:' : 'Prev:'} {formatMoney(comparison.previous)}
+            <span
+              className="tabular-nums elite-kpi-meta"
+              title={subtitle ? `${prevLabel} • ${subtitle}` : prevLabel}
+            >
+              {prevLabel}
             </span>
           </>
-        )}
-        {subtitle && (
-          <span
-            className="tabular-nums exec-kpi-prev"
-            style={hasComparison ? { marginInlineStart: 'auto' } : undefined}
-          >
-            {subtitle}
-          </span>
+        ) : (
+          subtitle && (
+            <span className="tabular-nums elite-kpi-meta elite-kpi-meta--solo" title={subtitle}>
+              {subtitle}
+            </span>
+          )
         )}
       </div>
     ) : undefined;
@@ -84,8 +113,9 @@ export const ExecKpiCard: React.FC<ExecKpiCardProps> = ({
       value={value}
       icon={icon}
       accent={accent}
+      tone={resolvedTone}
       positive={hasComparison ? isGood : !invertDeltaColor}
-      negativeTone={hasComparison && delta !== 0 ? !isGood : invertDeltaColor}
+      negativeTone={resolvedTone === 'danger'}
       footer={footer}
     />
   );

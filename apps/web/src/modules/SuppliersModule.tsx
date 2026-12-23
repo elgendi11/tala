@@ -1,5 +1,20 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Plus, Pencil, Archive, Trash2, FileText, CreditCard } from 'lucide-react';
+import {
+  Plus,
+  Pencil,
+  Archive,
+  Trash2,
+  FileText,
+  CreditCard,
+  Building2,
+  Landmark,
+  AlertCircle,
+  Banknote,
+  Calendar,
+  Hash,
+  StickyNote,
+  CheckCircle2,
+} from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { PageHeader } from '../components/ui/PageHeader';
@@ -542,46 +557,127 @@ export const SuppliersModule: React.FC = () => {
       <Modal
         open={modalOpen}
         onClose={() => setModalOpen(false)}
-        title={editing ? t.common.edit : t.suppliers.addSupplier}
+        title={editing ? (lang === 'ar' ? 'تعديل بيانات المورد' : 'Edit Supplier') : t.suppliers.addSupplier}
+        subtitle={
+          editing
+            ? lang === 'ar'
+              ? 'تحديث الملف التعريفي للمورد وإعدادات الرصيد الافتتاحي'
+              : 'Update supplier profile details and opening financial balance'
+            : lang === 'ar'
+            ? 'تسجيل مورد جديد في دليل الموردين وتحديد رصيده الافتتاحي'
+            : 'Register a new supplier and establish their opening financial balance'
+        }
+        icon={<Building2 size={18} />}
+        maxWidth={600}
       >
-        <form onSubmit={handleSave} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          {formError && <div className="field-error">{formError}</div>}
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <Input label={lang === 'ar' ? 'الاسم (بالإنجليزية)' : 'Name (EN)'} value={name} onChange={(e) => setName(e.target.value)} />
-            <Input label={lang === 'ar' ? 'الاسم (بالعربية)' : 'Name (AR)'} value={nameAr} onChange={(e) => setNameAr(e.target.value)} />
+        <form onSubmit={handleSave} className="elite-modal-form">
+          {formError && (
+            <div className="elite-modal-error" role="alert">
+              <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 1 }} />
+              <span>{formError}</span>
+            </div>
+          )}
+
+          <div className="elite-form-section">
+            <div className="elite-form-section-head">
+              {lang === 'ar' ? 'الهوية الأساسية' : 'Basic Identity'}
+            </div>
+            <div className="elite-form-grid-2">
+              <Input
+                label={lang === 'ar' ? 'الاسم (بالإنجليزية)' : 'Name (EN)'}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+              <Input
+                label={lang === 'ar' ? 'الاسم (بالعربية)' : 'Name (AR)'}
+                value={nameAr}
+                onChange={(e) => setNameAr(e.target.value)}
+              />
+            </div>
+            <div className="elite-form-grid-2">
+              <Input
+                label={lang === 'ar' ? 'جهة الاتصال' : 'Contact Name'}
+                value={contactName}
+                onChange={(e) => setContactName(e.target.value)}
+              />
+              <Input
+                label={t.suppliers.origin}
+                value={origin}
+                onChange={(e) => setOrigin(e.target.value)}
+              />
+            </div>
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <Input label={lang === 'ar' ? 'جهة الاتصال' : 'Contact Name'} value={contactName} onChange={(e) => setContactName(e.target.value)} />
-            <Input label={t.suppliers.origin} value={origin} onChange={(e) => setOrigin(e.target.value)} />
+
+          <div className="elite-form-section">
+            <div className="elite-form-section-head">
+              {lang === 'ar' ? 'بيانات التواصل والضريبة' : 'Contact & Tax Details'}
+            </div>
+            <div className="elite-form-grid-2">
+              <Input
+                label={t.customers.phone}
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+              />
+              <Input
+                label={lang === 'ar' ? 'البريد الإلكتروني' : 'Email'}
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+              />
+            </div>
+            <div className="elite-form-grid-2">
+              <Input
+                label={lang === 'ar' ? 'الرقم الضريبي' : 'Tax Number'}
+                value={taxNumber}
+                onChange={(e) => setTaxNumber(e.target.value)}
+              />
+              <Input
+                label={t.suppliers.leadTime}
+                type="number"
+                value={leadTimeDays}
+                onChange={(e) => setLeadTimeDays(e.target.value)}
+              />
+            </div>
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <Input label={t.customers.phone} value={phone} onChange={(e) => setPhone(e.target.value)} />
-            <Input label={lang === 'ar' ? 'البريد الإلكتروني' : 'Email'} type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+
+          <div className="elite-financial-block">
+            <div className="elite-financial-block-head">
+              <span className="elite-financial-block-title">
+                <Landmark size={14} />
+                {lang === 'ar' ? 'الرصيد الافتتاحي المالي' : 'Opening Financial Balance'}
+              </span>
+              <span className="elite-financial-block-hint">
+                {lang === 'ar' ? 'قيد افتتاحي لحساب المورد' : 'Initial ledger position'}
+              </span>
+            </div>
+            <div className="elite-form-grid-2">
+              <Input
+                label={lang === 'ar' ? 'الرصيد الافتتاحي *' : 'Opening Balance *'}
+                type="number"
+                step="0.01"
+                value={openingBalance}
+                onChange={(e) => setOpeningBalance(e.target.value)}
+                icon={<Banknote size={15} />}
+                required
+              />
+              <Input
+                label={lang === 'ar' ? 'تاريخ الرصيد الافتتاحي *' : 'Opening Balance Date *'}
+                type="date"
+                value={openingBalanceDate}
+                onChange={(e) => setOpeningBalanceDate(e.target.value)}
+                icon={<Calendar size={15} />}
+                required
+              />
+            </div>
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <Input label={lang === 'ar' ? 'الرقم الضريبي' : 'Tax Number'} value={taxNumber} onChange={(e) => setTaxNumber(e.target.value)} />
-            <Input label={t.suppliers.leadTime} type="number" value={leadTimeDays} onChange={(e) => setLeadTimeDays(e.target.value)} />
-          </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <Input
-              label={lang === 'ar' ? 'الرصيد الافتتاحي *' : 'Opening Balance *'}
-              type="number"
-              step="0.01"
-              value={openingBalance}
-              onChange={(e) => setOpeningBalance(e.target.value)}
-              required
-            />
-            <Input
-              label={lang === 'ar' ? 'تاريخ الرصيد الافتتاحي *' : 'Opening Balance Date *'}
-              type="date"
-              value={openingBalanceDate}
-              onChange={(e) => setOpeningBalanceDate(e.target.value)}
-              required
-            />
-          </div>
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-            <Button type="button" variant="glass" onClick={() => setModalOpen(false)}>{t.common.cancel}</Button>
-            <Button type="submit" variant="primary">{t.common.save}</Button>
+
+          <div className="elite-modal-footer">
+            <Button type="button" variant="glass" onClick={() => setModalOpen(false)}>
+              {t.common.cancel}
+            </Button>
+            <Button type="submit" variant="primary" icon={<CheckCircle2 size={15} />}>
+              {t.common.save}
+            </Button>
           </div>
         </form>
       </Modal>
@@ -590,78 +686,184 @@ export const SuppliersModule: React.FC = () => {
         open={!!statement}
         onClose={() => setStatement(null)}
         title={lang === 'ar' ? 'كشف حساب المورد' : 'Supplier Statement'}
-        maxWidth={680}
+        subtitle={
+          statement
+            ? lang === 'ar'
+              ? `سجل الحركات المالية والتسويات — ${statement.supplier.nameAr}`
+              : `Financial ledger & settlements — ${statement.supplier.name}`
+            : undefined
+        }
+        icon={<FileText size={18} />}
+        maxWidth={760}
+        footer={
+          <Button variant="glass" size="sm" onClick={() => setStatement(null)}>
+            {lang === 'ar' ? 'إغلاق' : 'Close'}
+          </Button>
+        }
       >
         {statement && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div className="luxury-section-head">
-              <strong style={{ fontSize: 15 }}>
-                {lang === 'ar' ? statement.supplier.nameAr : statement.supplier.name}
-              </strong>
-              <Badge tone={statement.summary.reconciled ? 'success' : 'danger'}>
-                {formatMoney(statement.summary.outstandingBalance)}
-              </Badge>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <div className="elite-tx-banner">
+              <div className="elite-tx-banner-identity">
+                <span className="elite-tx-banner-kicker">
+                  {lang === 'ar' ? 'ملخص حساب المورد' : 'SUPPLIER ACCOUNT SUMMARY'}
+                </span>
+                <span className="elite-tx-banner-name">
+                  {lang === 'ar' ? statement.supplier.nameAr : statement.supplier.name}
+                </span>
+                <div style={{ marginTop: 4 }}>
+                  <Badge tone={statement.summary.reconciled ? 'success' : 'danger'}>
+                    {statement.summary.reconciled
+                      ? lang === 'ar'
+                        ? 'الحساب مطابق'
+                        : 'Reconciled'
+                      : lang === 'ar'
+                      ? 'يتطلب مطابقة'
+                      : 'Unreconciled'}
+                  </Badge>
+                </div>
+              </div>
+              <div className="elite-tx-balance-group">
+                <div className="elite-tx-balance-pill">
+                  <span className="elite-tx-balance-label">
+                    {lang === 'ar' ? 'الرصيد المستحق' : 'Outstanding'}
+                  </span>
+                  <span className="elite-tx-balance-value tabular-nums">
+                    {formatMoney(statement.summary.outstandingBalance)}
+                  </span>
+                </div>
+              </div>
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 10 }}>
-              <div className="recessed-glass mini-stat-card" style={{ '--stat-accent': 'var(--text-muted)' } as React.CSSProperties}>
-                <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{lang === 'ar' ? 'الرصيد الافتتاحي' : 'Opening'}</span>
-                <strong className="tabular-nums" style={{ fontSize: 16 }}>{formatMoney(statement.summary.openingBalance)}</strong>
+
+            <div className="elite-statement-kpis">
+              <div
+                className="elite-statement-kpi"
+                style={{ '--stat-accent': 'var(--text-muted)' } as React.CSSProperties}
+              >
+                <span className="elite-statement-kpi-label">
+                  {lang === 'ar' ? 'الرصيد الافتتاحي' : 'Opening'}
+                </span>
+                <strong className="elite-statement-kpi-value tabular-nums">
+                  {formatMoney(statement.summary.openingBalance)}
+                </strong>
               </div>
-              <div className="recessed-glass mini-stat-card" style={{ '--stat-accent': 'var(--gold-primary)' } as React.CSSProperties}>
-                <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{lang === 'ar' ? 'الفواتير' : 'Invoiced'}</span>
-                <strong className="tabular-nums" style={{ fontSize: 16 }}>{formatMoney(statement.summary.totalInvoiced)}</strong>
+              <div
+                className="elite-statement-kpi"
+                style={{ '--stat-accent': 'var(--gold-primary)' } as React.CSSProperties}
+              >
+                <span className="elite-statement-kpi-label">
+                  {lang === 'ar' ? 'إجمالي الفواتير' : 'Invoiced'}
+                </span>
+                <strong className="elite-statement-kpi-value tabular-nums">
+                  {formatMoney(statement.summary.totalInvoiced)}
+                </strong>
               </div>
-              <div className="recessed-glass mini-stat-card" style={{ '--stat-accent': 'var(--status-success)' } as React.CSSProperties}>
-                <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{lang === 'ar' ? 'المدفوعات' : 'Paid'}</span>
-                <strong className="tabular-nums" style={{ fontSize: 16, color: 'var(--status-success)' }}>{formatMoney(statement.summary.totalPaid)}</strong>
+              <div
+                className="elite-statement-kpi"
+                style={{ '--stat-accent': 'var(--status-success)' } as React.CSSProperties}
+              >
+                <span className="elite-statement-kpi-label">
+                  {lang === 'ar' ? 'إجمالي المدفوعات' : 'Paid'}
+                </span>
+                <strong
+                  className="elite-statement-kpi-value tabular-nums"
+                  style={{ color: 'var(--status-success)' }}
+                >
+                  {formatMoney(statement.summary.totalPaid)}
+                </strong>
               </div>
-              <div className="recessed-glass mini-stat-card" style={{ '--stat-accent': 'var(--status-danger)' } as React.CSSProperties}>
-                <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{lang === 'ar' ? 'المرتجعات' : 'Returned'}</span>
-                <strong className="tabular-nums" style={{ fontSize: 16, color: 'var(--status-danger)' }}>{formatMoney(statement.summary.totalReturned)}</strong>
+              <div
+                className="elite-statement-kpi"
+                style={{ '--stat-accent': 'var(--status-danger)' } as React.CSSProperties}
+              >
+                <span className="elite-statement-kpi-label">
+                  {lang === 'ar' ? 'إجمالي المرتجعات' : 'Returned'}
+                </span>
+                <strong
+                  className="elite-statement-kpi-value tabular-nums"
+                  style={{ color: 'var(--status-danger)' }}
+                >
+                  {formatMoney(statement.summary.totalReturned)}
+                </strong>
               </div>
             </div>
-            <div className="glass-panel table-container">
-              <table className="luxury-table" style={{ fontSize: 12.5 }}>
-                <thead>
-                  <tr>
-                    <th>{t.common.date}</th>
-                    <th>{lang === 'ar' ? 'المرجع' : 'Ref'}</th>
-                    <th style={{ textAlign: 'end' }}>{lang === 'ar' ? 'مدين' : 'Debit'}</th>
-                    <th style={{ textAlign: 'end' }}>{lang === 'ar' ? 'دائن' : 'Credit'}</th>
-                    <th style={{ textAlign: 'end' }}>{lang === 'ar' ? 'الرصيد' : 'Balance'}</th>
-                    {hasPermission('supplier_payments.create') && (
-                      <th style={{ textAlign: 'end' }}>{t.common.actions}</th>
-                    )}
-                  </tr>
-                </thead>
-                <tbody>
-                  {statement.lines.map((l, idx) => (
-                    <tr key={l.paymentId ?? idx}>
-                      <td className="cell-nowrap tabular-nums">{formatLocalizedDate(l.date, lang)}</td>
-                      <td className="cell-nowrap" style={{ fontWeight: 600, color: 'var(--gold-primary)' }}>{l.reference}</td>
-                      <td className="cell-nowrap tabular-nums" style={{ textAlign: 'end' }}>{formatMoney(l.debit)}</td>
-                      <td className="cell-nowrap tabular-nums" style={{ textAlign: 'end' }}>{formatMoney(l.credit)}</td>
-                      <td className="cell-nowrap tabular-nums" style={{ textAlign: 'end', fontWeight: 700 }}>{formatMoney(l.runningBalance)}</td>
-                      {hasPermission('supplier_payments.create') && (
-                        <td className="cell-nowrap" style={{ textAlign: 'end' }}>
-                          {l.type === 'SUPPLIER_PAYMENT' && l.paymentId ? (
-                            <Button
-                              variant="glass"
-                              size="sm"
-                              icon={<Pencil size={12} />}
-                              onClick={() => openEditPaymentModal(statement.supplier.id, l)}
-                            >
-                              {t.common.edit}
-                            </Button>
-                          ) : (
-                            '—'
+
+            <div className="elite-statement-table-wrap">
+              <div className="elite-statement-table-scroll">
+                {statement.lines.length === 0 ? (
+                  <div className="elite-statement-empty">
+                    {lang === 'ar'
+                      ? 'لا توجد حركات مسجلة في كشف حساب هذا المورد حتى الآن.'
+                      : 'No ledger transactions recorded for this supplier yet.'}
+                  </div>
+                ) : (
+                  <table className="luxury-table" style={{ fontSize: 12.5 }}>
+                    <thead>
+                      <tr>
+                        <th>{t.common.date}</th>
+                        <th>{lang === 'ar' ? 'المرجع' : 'Ref'}</th>
+                        <th style={{ textAlign: 'end' }}>{lang === 'ar' ? 'مدين' : 'Debit'}</th>
+                        <th style={{ textAlign: 'end' }}>{lang === 'ar' ? 'دائن' : 'Credit'}</th>
+                        <th style={{ textAlign: 'end' }}>{lang === 'ar' ? 'الرصيد' : 'Balance'}</th>
+                        {hasPermission('supplier_payments.create') && (
+                          <th style={{ textAlign: 'end' }}>{t.common.actions}</th>
+                        )}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {statement.lines.map((l, idx) => (
+                        <tr key={l.paymentId ?? idx}>
+                          <td className="cell-nowrap tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                            {formatLocalizedDate(l.date, lang)}
+                          </td>
+                          <td className="cell-nowrap" style={{ fontWeight: 600, color: 'var(--gold-primary)' }}>
+                            {l.reference}
+                          </td>
+                          <td
+                            className="cell-nowrap tabular-nums"
+                            style={{
+                              textAlign: 'end',
+                              color: l.debit > 0 ? 'var(--status-success)' : 'var(--text-muted)',
+                              fontWeight: l.debit > 0 ? 600 : 400,
+                            }}
+                          >
+                            {l.debit > 0 ? formatMoney(l.debit) : '—'}
+                          </td>
+                          <td
+                            className="cell-nowrap tabular-nums"
+                            style={{
+                              textAlign: 'end',
+                              color: l.credit > 0 ? 'var(--text-primary)' : 'var(--text-muted)',
+                              fontWeight: l.credit > 0 ? 600 : 400,
+                            }}
+                          >
+                            {l.credit > 0 ? formatMoney(l.credit) : '—'}
+                          </td>
+                          <td className="cell-nowrap tabular-nums" style={{ textAlign: 'end', fontWeight: 700 }}>
+                            {formatMoney(l.runningBalance)}
+                          </td>
+                          {hasPermission('supplier_payments.create') && (
+                            <td className="cell-nowrap" style={{ textAlign: 'end' }}>
+                              {l.type === 'SUPPLIER_PAYMENT' && l.paymentId ? (
+                                <Button
+                                  variant="glass"
+                                  size="sm"
+                                  icon={<Pencil size={12} />}
+                                  onClick={() => openEditPaymentModal(statement.supplier.id, l)}
+                                >
+                                  {t.common.edit}
+                                </Button>
+                              ) : (
+                                <span style={{ color: 'var(--text-muted)' }}>—</span>
+                              )}
+                            </td>
                           )}
-                        </td>
-                      )}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -682,141 +884,249 @@ export const SuppliersModule: React.FC = () => {
             ? 'تسجيل دفعة سداد للمورد'
             : 'Record Supplier Payment'
         }
-        maxWidth={480}
+        subtitle={
+          editingPaymentId
+            ? lang === 'ar'
+              ? 'تعديل تفاصيل سند السداد وتحديث حساب المورد تلقائياً'
+              : 'Modify recorded settlement details and reconcile supplier balance'
+            : lang === 'ar'
+            ? 'سند صرف مالي لتسوية مستحقات المورد من الخزينة أو البنك'
+            : 'Executive disbursement sheet to settle supplier payables'
+        }
+        icon={<CreditCard size={18} />}
+        maxWidth={540}
       >
-        <form onSubmit={handleRecordPayment} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          {payError && <div className="field-error">{payError}</div>}
-          {!editingPaymentId && (
-            <Select
-              label={t.purchases.supplier}
-              value={paySupplierId}
-              onChange={(e) => {
-                const nextId = e.target.value;
-                setPaySupplierId(nextId);
-                setPayInvoiceId('');
-                const matched = supplierOptions.find((s) => s.id === nextId);
-                setPayAmount(
-                  matched && Number(matched.balance) > 0 ? String(Number(matched.balance)) : ''
-                );
-              }}
-              options={supplierOptions.map((s) => ({
-                value: s.id,
-                label: `${lang === 'ar' ? s.nameAr : s.name} (${formatMoney(Number(s.balance))})`,
-              }))}
-            />
-          )}
-          {!editingPaymentId && (() => {
-            const supplierInvoices = openInvoices.filter(
-              (inv) => (inv.supplier?.id ?? inv.supplierId) === paySupplierId
-            );
-            if (supplierInvoices.length === 0) return null;
-            return (
-              <Select
-                label={lang === 'ar' ? 'فاتورة مورد (اختياري)' : 'Purchase Invoice (Optional)'}
-                value={payInvoiceId}
-                onChange={(e) => {
-                  const invId = e.target.value;
-                  setPayInvoiceId(invId);
-                  if (invId) {
-                    const inv = supplierInvoices.find((i) => i.id === invId);
-                    if (inv) {
-                      const rem = Math.max(0, Number(inv.totalAmount) - Number(inv.paidAmount));
-                      setPayAmount(String(rem));
+        {(() => {
+          const selectedSupplier =
+            supplierOptions.find((s) => s.id === paySupplierId) ??
+            suppliers.find((s) => s.id === paySupplierId) ??
+            null;
+          const bannerSupplierName = selectedSupplier
+            ? lang === 'ar'
+              ? selectedSupplier.nameAr
+              : selectedSupplier.name
+            : statement?.supplier.id === paySupplierId
+            ? lang === 'ar'
+              ? statement.supplier.nameAr
+              : statement.supplier.name
+            : null;
+          const bannerBalance = selectedSupplier
+            ? Number(selectedSupplier.balance)
+            : statement?.supplier.id === paySupplierId
+            ? Number(statement.summary.outstandingBalance)
+            : null;
+          const parsedPayAmount = Number(payAmount);
+          const showAfterPreview =
+            !editingPaymentId &&
+            bannerBalance !== null &&
+            payAmount.trim() !== '' &&
+            !Number.isNaN(parsedPayAmount) &&
+            parsedPayAmount > 0;
+          const supplierInvoices = openInvoices.filter(
+            (inv) => (inv.supplier?.id ?? inv.supplierId) === paySupplierId
+          );
+
+          return (
+            <form onSubmit={handleRecordPayment} className="elite-modal-form">
+              {payError && (
+                <div className="elite-modal-error" role="alert">
+                  <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 1 }} />
+                  <span>{payError}</span>
+                </div>
+              )}
+
+              {bannerSupplierName && bannerBalance !== null && (
+                <div className="elite-tx-banner">
+                  <div className="elite-tx-banner-identity">
+                    <span className="elite-tx-banner-kicker">
+                      {editingPaymentId
+                        ? lang === 'ar'
+                          ? 'تعديل سند سداد'
+                          : 'SETTLEMENT REVISION'
+                        : lang === 'ar'
+                        ? 'المورد المستفيد'
+                        : 'BENEFICIARY SUPPLIER'}
+                    </span>
+                    <span className="elite-tx-banner-name">{bannerSupplierName}</span>
+                    {selectedSupplier && (selectedSupplier.origin || selectedSupplier.phone) && (
+                      <span className="elite-tx-banner-meta">
+                        {[selectedSupplier.origin, selectedSupplier.phone].filter(Boolean).join(' • ')}
+                      </span>
+                    )}
+                  </div>
+                  <div className="elite-tx-balance-group">
+                    <div className="elite-tx-balance-pill">
+                      <span className="elite-tx-balance-label">
+                        {lang === 'ar' ? 'الرصيد الحالي' : 'Current Balance'}
+                      </span>
+                      <span className="elite-tx-balance-value tabular-nums">
+                        {formatMoney(bannerBalance)}
+                      </span>
+                    </div>
+                    {showAfterPreview && (
+                      <span className="elite-tx-after-pill tabular-nums">
+                        {lang === 'ar' ? 'المتبقي بعد السداد:' : 'After payment:'}{' '}
+                        {formatMoney(bannerBalance - parsedPayAmount)}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {!editingPaymentId && (
+                <div className="elite-form-section">
+                  <div className="elite-form-section-head">
+                    {lang === 'ar' ? 'الحساب والتخصيص' : 'Account & Allocation'}
+                  </div>
+                  <Select
+                    label={t.purchases.supplier}
+                    value={paySupplierId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setPaySupplierId(nextId);
+                      setPayInvoiceId('');
+                      const matched = supplierOptions.find((s) => s.id === nextId);
+                      setPayAmount(
+                        matched && Number(matched.balance) > 0 ? String(Number(matched.balance)) : ''
+                      );
+                    }}
+                    options={supplierOptions.map((s) => ({
+                      value: s.id,
+                      label: `${lang === 'ar' ? s.nameAr : s.name} (${formatMoney(Number(s.balance))})`,
+                    }))}
+                  />
+                  {supplierInvoices.length > 0 && (
+                    <Select
+                      label={lang === 'ar' ? 'فاتورة مورد (اختياري)' : 'Purchase Invoice (Optional)'}
+                      value={payInvoiceId}
+                      onChange={(e) => {
+                        const invId = e.target.value;
+                        setPayInvoiceId(invId);
+                        if (invId) {
+                          const inv = supplierInvoices.find((i) => i.id === invId);
+                          if (inv) {
+                            const rem = Math.max(0, Number(inv.totalAmount) - Number(inv.paidAmount));
+                            setPayAmount(String(rem));
+                          }
+                        }
+                      }}
+                      options={[
+                        {
+                          value: '',
+                          label: lang === 'ar' ? 'دفعة عامة على حساب المورد' : 'On Account (General Supplier Payment)',
+                        },
+                        ...supplierInvoices.map((inv) => {
+                          const rem = Math.max(0, Number(inv.totalAmount) - Number(inv.paidAmount));
+                          return {
+                            value: inv.id,
+                            label: `${inv.invoiceNumber} — ${lang === 'ar' ? 'المتبقي' : 'Remaining'}: ${formatMoney(rem)}`,
+                          };
+                        }),
+                      ]}
+                    />
+                  )}
+                </div>
+              )}
+
+              <div className="elite-form-section">
+                <div className="elite-form-section-head">
+                  {lang === 'ar' ? 'تفاصيل العملية المالية' : 'Transaction Details'}
+                </div>
+                <div className="elite-form-grid-2">
+                  <Input
+                    label={t.dashboard.amount}
+                    type="number"
+                    min={0.01}
+                    step="0.01"
+                    value={payAmount}
+                    onChange={(e) => setPayAmount(e.target.value)}
+                    icon={<Banknote size={15} />}
+                    required
+                  />
+                  <Select
+                    label={lang === 'ar' ? 'مصدر الدفع' : 'Payment Source'}
+                    value={payMethod}
+                    onChange={(e) => setPayMethod(e.target.value as 'CASH' | 'BANK_TRANSFER')}
+                    options={[
+                      { value: 'CASH', label: lang === 'ar' ? 'الخزينة النقدية' : 'Cash Treasury' },
+                      { value: 'BANK_TRANSFER', label: lang === 'ar' ? 'الحساب البنكي' : 'Bank Account' },
+                    ]}
+                  />
+                </div>
+                <div className="elite-form-grid-2">
+                  <Input
+                    label={lang === 'ar' ? 'تاريخ الدفعة' : 'Payment Date'}
+                    type="date"
+                    value={payDate}
+                    onChange={(e) => setPayDate(e.target.value)}
+                    icon={<Calendar size={15} />}
+                    required
+                  />
+                  <Input
+                    label={
+                      editingPaymentId
+                        ? lang === 'ar'
+                          ? 'الرقم المرجعي'
+                          : 'Reference'
+                        : lang === 'ar'
+                        ? 'الرقم المرجعي (تلقائي)'
+                        : 'Reference (Auto)'
                     }
-                  }
-                }}
-                options={[
-                  {
-                    value: '',
-                    label: lang === 'ar' ? 'دفعة عامة على حساب المورد' : 'On Account (General Supplier Payment)',
-                  },
-                  ...supplierInvoices.map((inv) => {
-                    const rem = Math.max(0, Number(inv.totalAmount) - Number(inv.paidAmount));
-                    return {
-                      value: inv.id,
-                      label: `${inv.invoiceNumber} — ${lang === 'ar' ? 'المتبقي' : 'Remaining'}: ${formatMoney(rem)}`,
-                    };
-                  }),
-                ]}
+                    placeholder={
+                      editingPaymentId
+                        ? ''
+                        : lang === 'ar'
+                        ? 'يُنشأ تلقائياً SPAY-...'
+                        : 'Auto-generated SPAY-...'
+                    }
+                    value={payReference}
+                    onChange={(e) => setPayReference(e.target.value)}
+                    icon={<Hash size={15} />}
+                  />
+                </div>
+              </div>
+
+              <Input
+                label={t.common.notes}
+                placeholder={
+                  lang === 'ar'
+                    ? 'أضف ملاحظة اختيارية لسند السداد...'
+                    : 'Optional note for this disbursement...'
+                }
+                value={payNotes}
+                onChange={(e) => setPayNotes(e.target.value)}
+                icon={<StickyNote size={15} />}
               />
-            );
-          })()}
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <Input
-              label={t.dashboard.amount}
-              type="number"
-              min={0.01}
-              step="0.01"
-              value={payAmount}
-              onChange={(e) => setPayAmount(e.target.value)}
-              required
-            />
-            <Select
-              label={lang === 'ar' ? 'مصدر الدفع' : 'Payment Source'}
-              value={payMethod}
-              onChange={(e) => setPayMethod(e.target.value as 'CASH' | 'BANK_TRANSFER')}
-              options={[
-                { value: 'CASH', label: lang === 'ar' ? 'الخزينة النقدية' : 'Cash Treasury' },
-                { value: 'BANK_TRANSFER', label: lang === 'ar' ? 'الحساب البنكي' : 'Bank Account' },
-              ]}
-            />
-          </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <Input
-              label={lang === 'ar' ? 'تاريخ الدفعة' : 'Payment Date'}
-              type="date"
-              value={payDate}
-              onChange={(e) => setPayDate(e.target.value)}
-              required
-            />
-            <Input
-              label={
-                editingPaymentId
-                  ? lang === 'ar'
-                    ? 'الرقم المرجعي'
-                    : 'Reference'
-                  : lang === 'ar'
-                  ? 'الرقم المرجعي (تلقائي)'
-                  : 'Reference (Auto)'
-              }
-              placeholder={
-                editingPaymentId
-                  ? ''
-                  : lang === 'ar'
-                  ? 'يُنشأ تلقائياً SPAY-...'
-                  : 'Auto-generated SPAY-...'
-              }
-              value={payReference}
-              onChange={(e) => setPayReference(e.target.value)}
-            />
-          </div>
-          <Input
-            label={t.common.notes}
-            value={payNotes}
-            onChange={(e) => setPayNotes(e.target.value)}
-          />
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-            <Button
-              type="button"
-              variant="glass"
-              onClick={() => {
-                setPayModalOpen(false);
-                setEditingPaymentId(null);
-              }}
-            >
-              {t.common.cancel}
-            </Button>
-            <Button type="submit" variant="primary" disabled={paySubmitting}>
-              {editingPaymentId
-                ? lang === 'ar'
-                  ? 'حفظ التعديل'
-                  : 'Save Changes'
-                : lang === 'ar'
-                ? 'تأكيد السداد'
-                : 'Confirm Payment'}
-            </Button>
-          </div>
-        </form>
+
+              <div className="elite-modal-footer">
+                <Button
+                  type="button"
+                  variant="glass"
+                  onClick={() => {
+                    setPayModalOpen(false);
+                    setEditingPaymentId(null);
+                  }}
+                >
+                  {t.common.cancel}
+                </Button>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  icon={<CheckCircle2 size={15} />}
+                  disabled={paySubmitting}
+                >
+                  {editingPaymentId
+                    ? lang === 'ar'
+                      ? 'حفظ التعديل'
+                      : 'Save Changes'
+                    : lang === 'ar'
+                    ? 'تأكيد السداد'
+                    : 'Confirm Payment'}
+                </Button>
+              </div>
+            </form>
+          );
+        })()}
       </Modal>
 
       <ConfirmDialog

@@ -1,6 +1,7 @@
 import React from 'react';
 import { ArrowUpRight, ArrowDownRight } from 'lucide-react';
 import './ui.css';
+import '../../modules/dashboard/elite-dashboard.css';
 
 interface KpiCardProps {
   label: string;
@@ -9,6 +10,7 @@ interface KpiCardProps {
   subtitle?: string;
   positive?: boolean;
   negativeTone?: boolean;
+  tone?: 'default' | 'accent' | 'danger';
   icon?: React.ReactNode;
   accent?: boolean;
   footer?: React.ReactNode;
@@ -21,56 +23,71 @@ export const KpiCard: React.FC<KpiCardProps> = ({
   subtitle,
   positive = true,
   negativeTone,
+  tone,
   icon,
   accent = false,
   footer,
 }) => {
-  const isNegativeCard = !accent && (negativeTone ?? !positive);
-  const iconClass = `kpi-icon-box${
-    accent ? ' kpi-icon-box--accent' : isNegativeCard ? ' kpi-icon-box--danger' : ''
+  const resolvedTier: 'default' | 'accent' | 'danger' =
+    tone ?? (accent ? 'accent' : negativeTone ?? !positive ? 'danger' : 'default');
+
+  const iconClass = `elite-kpi-icon${
+    resolvedTier === 'accent'
+      ? ' elite-kpi-icon--accent'
+      : resolvedTier === 'danger'
+      ? ' elite-kpi-icon--danger'
+      : ''
   }`;
-  const cardClass = `glass-panel glass-interactive exec-kpi-card${
-    accent ? ' exec-kpi-card--accent' : isNegativeCard ? ' exec-kpi-card--negative' : ''
+
+  const cardClass = `elite-kpi-card${
+    resolvedTier === 'accent'
+      ? ' elite-kpi-card--accent'
+      : resolvedTier === 'danger'
+      ? ' elite-kpi-card--danger'
+      : ''
   }`;
 
   return (
     <div className={cardClass}>
-      <div className="exec-kpi-aura" aria-hidden="true" />
-      <div className="kpi-top">
-        <div className="kpi-label-wrap">
-          <span className="kpi-label-dot" aria-hidden="true" />
-          <span className="kpi-label">{label}</span>
-        </div>
+      <div className="elite-kpi-aura" aria-hidden="true" />
+      <div className="elite-kpi-top">
+        <span className="elite-kpi-label" title={label}>
+          {label}
+        </span>
         {icon && <span className={iconClass}>{icon}</span>}
       </div>
 
-      <div className="kpi-value tabular-nums">{value}</div>
+      <div className="elite-kpi-value-wrap">
+        <div className="elite-kpi-value tabular-nums" title={value}>
+          {value}
+        </div>
+      </div>
 
       {footer ? (
         footer
       ) : delta || subtitle ? (
-        <div className="exec-kpi-footer">
+        <div className="elite-kpi-footer">
           {delta && (
             <span
-              className={`tabular-nums exec-delta-pill ${
-                positive ? 'exec-delta-pill--good' : 'exec-delta-pill--bad'
+              className={`tabular-nums elite-delta-pill ${
+                positive ? 'elite-delta-pill--good' : 'elite-delta-pill--bad'
               }`}
             >
-              {positive ? <ArrowUpRight size={13} /> : <ArrowDownRight size={13} />}
+              {positive ? <ArrowUpRight size={12} /> : <ArrowDownRight size={12} />}
               <span>{delta}</span>
             </span>
           )}
           {subtitle && (
             <span
-              className="tabular-nums exec-kpi-prev"
-              style={delta ? { marginInlineStart: 'auto' } : undefined}
+              className={`tabular-nums elite-kpi-meta${!delta ? ' elite-kpi-meta--solo' : ''}`}
+              title={subtitle}
             >
               {subtitle}
             </span>
           )}
         </div>
       ) : (
-        <div className="kpi-base-rail" aria-hidden="true" />
+        <div className="elite-kpi-rail" aria-hidden="true" />
       )}
     </div>
   );

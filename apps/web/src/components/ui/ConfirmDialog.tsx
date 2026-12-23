@@ -1,4 +1,5 @@
 import React from 'react';
+import { AlertTriangle, ShieldAlert } from 'lucide-react';
 import { Modal } from './Modal';
 import { Button } from './Button';
 import { useApp } from '../../context/AppContext';
@@ -20,14 +21,27 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   message,
   danger = true,
 }) => {
-  const { t } = useApp();
+  const { t, lang } = useApp();
+
   return (
-    <Modal open={open} onClose={onClose} title={title} maxWidth={420}>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-        <p style={{ margin: 0, fontSize: 13.5, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
-          {message}
-        </p>
-        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={title}
+      subtitle={
+        danger
+          ? lang === 'ar'
+            ? 'يرجى المراجعة بعناية قبل تنفيذ هذا الإجراء'
+            : 'Please review carefully before proceeding'
+          : lang === 'ar'
+          ? 'تأكيد تنفيذ الإجراء المطلوب'
+          : 'Confirm the requested action'
+      }
+      icon={danger ? <AlertTriangle size={18} /> : <ShieldAlert size={18} />}
+      iconTone={danger ? 'danger' : 'gold'}
+      maxWidth={440}
+      footer={
+        <>
           <Button variant="glass" size="sm" onClick={onClose}>
             {t.common.cancel}
           </Button>
@@ -41,9 +55,20 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
           >
             {t.common.confirm}
           </Button>
+        </>
+      }
+    >
+      <div className="elite-confirm-body">
+        <div className={`elite-confirm-content ${danger ? 'elite-confirm-content--danger' : ''}`}>
+          <div
+            className={`elite-confirm-emblem ${danger ? '' : 'elite-confirm-emblem--gold'}`}
+            aria-hidden="true"
+          >
+            {danger ? <AlertTriangle size={18} /> : <ShieldAlert size={18} />}
+          </div>
+          <p className="elite-confirm-message">{message}</p>
         </div>
       </div>
     </Modal>
   );
 };
-
