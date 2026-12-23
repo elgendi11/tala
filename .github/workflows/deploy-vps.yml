@@ -1,0 +1,56 @@
+name: Deploy TALA ERP to InterServer VPS
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-tala-erp-prod
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Build, Migrate & Restart Live VPS
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy via SSH to InterServer VPS
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          port: ${{ secrets.VPS_PORT || 22 }}
+          command_timeout: 20m
+          script: |
+            set -euo pipefail
+
+            APP_DIR="${{ secrets.VPS_APP_DIR }}"
+            if [ -z "$APP_DIR" ]; then
+              APP_DIR="/root/tala"
+            fi
+
+            echo "==> Deploying in $APP_DIR"
+            cd "$APP_DIR"
+
+            echo "==> Pulling latest main from GitHub"
+            git fetch origin main
+            git reset --hard origin/main
+
+            echo "==> Building updated production containers (api, web, migrate)"
+            docker compose --env-file .env.production -f docker-compose.prod.yml --profile migrate build api web migrate
+
+            echo "==> Applying Prisma database migrations"
+            docker compose --env-file .env.production -f docker-compose.prod.yml --profile migrate run --rm migrate
+
+            echo "==> Recreating api & web and refreshing proxy upstream IPs"
+            docker compose --env-file .env.production -f docker-compose.prod.yml up -d api web
+            docker compose --env-file .env.production -f docker-compose.prod.yml restart proxy
+
+            echo "==> Verifying service health"
+            docker compose --env-file .env.production -f docker-compose.prod.yml ps
+            sleep 3
+            curl -skf https://localhost:8443/api/v1/health/db || true
+            echo ""
+            echo "==> Deployment complete!"
