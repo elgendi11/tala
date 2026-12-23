@@ -39,6 +39,20 @@ export class CreateExpenseCategoryDto {
   parentId?: string;
 }
 
+export class UpdateExpenseCategoryDto {
+  @ApiPropertyOptional({ example: 'Digital Marketing' })
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  name?: string;
+
+  @ApiPropertyOptional({ example: 'التسويق الرقمي' })
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  nameAr?: string;
+}
+
 export class ListExpensesQueryDto {
   @ApiPropertyOptional({ default: 1 })
   @IsOptional()
@@ -258,6 +272,20 @@ export class CreateRevenueCategoryDto {
   @IsString()
   @IsNotEmpty()
   nameAr!: string;
+}
+
+export class UpdateRevenueCategoryDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  name?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  nameAr?: string;
 }
 
 export class ListRevenuesQueryDto {

@@ -1,16 +1,21 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import {
   CashMovementType,
+  FinancialChannel,
   InventoryMovementType,
+  MovementDirection,
   PaymentStatus,
+  PurchasePaymentType,
   PurchaseReturnCondition,
   ShiftStatus,
 } from '@prisma/client';
+import * as crypto from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { AuthenticatedUser } from '../auth/decorators/current-user.decorator';
@@ -18,6 +23,7 @@ import {
   CreatePurchaseInvoiceDto,
   CreatePurchaseReturnDto,
   CreateSupplierPaymentDto,
+  UpdateSupplierPaymentDto,
 } from './dto/purchasing.dto';
 
 function roundMoney(v: number): number {
@@ -70,7 +76,71 @@ export class PurchaseFinanceService {
     const taxTotal = roundMoney(dto.taxTotal ?? 0);
     const totalAmount = roundMoney(Math.max(0, subtotal - discountTotal + taxTotal));
 
-    const created = await this.prisma.$transaction(async (tx) => {
+    const { invoice, payment } = await this.prisma.$transaction(async (tx) => {
+      let linkedPo: {
+        id: string;
+        supplierId: string;
+        paymentType?: PurchasePaymentType;
+        paymentSource?: FinancialChannel | null;
+      } | null = null;
+      if (dto.purchaseOrderId) {
+        linkedPo = await tx.purchaseOrder.findFirst({
+          where: { id: dto.purchaseOrderId, storeId: actor.storeId },
+        });
+        if (!linkedPo) {
+          throw new NotFoundException('Purchase order not found');
+        }
+        if (linkedPo.supplierId !== dto.supplierId) {
+          throw new BadRequestException('Purchase order belongs to a different supplier');
+        }
+      }
+
+      const isCashOrder = linkedPo?.paymentType === PurchasePaymentType.CASH;
+      const shouldConfirmPayment = Boolean(dto.confirmPayment);
+
+      if (isCashOrder && !shouldConfirmPayment) {
+        throw new BadRequestException(
+          'Payment confirmation is required when registering an invoice for a CASH purchase order'
+        );
+      }
+
+      if (shouldConfirmPayment) {
+        const canPay =
+          actor.roles.includes('SUPER_ADMIN') ||
+          actor.permissions.some((p) => p.replace('.', ':') === 'supplier_payments:create');
+        if (!canPay) {
+          throw new ForbiddenException('Missing required permission: supplier_payments:create');
+        }
+        if (totalAmount <= 0) {
+          throw new BadRequestException('Cannot confirm payment for zero-total purchase invoice');
+        }
+        if (dto.idempotencyKey) {
+          const existingIdem = await tx.supplierPayment.findUnique({
+            where: { idempotencyKey: dto.idempotencyKey },
+          });
+          if (existingIdem) {
+            throw new ConflictException('Duplicate supplier payment idempotencyKey');
+          }
+        }
+      }
+
+      const resolvedSource = dto.paymentSource ?? linkedPo?.paymentSource ?? undefined;
+      if (shouldConfirmPayment && !resolvedSource) {
+        throw new BadRequestException(
+          'Payment source (CASH or BANK) is required when confirming payment'
+        );
+      }
+
+      // Validate explicit cashShiftId BEFORE creating the invoice/updating balances
+      if (shouldConfirmPayment && resolvedSource === FinancialChannel.CASH && dto.cashShiftId) {
+        const shift = await tx.cashShift?.findFirst?.({
+          where: { id: dto.cashShiftId, storeId: actor.storeId, status: ShiftStatus.OPEN },
+        });
+        if (!shift) {
+          throw new BadRequestException('Invalid or closed cash shift for this store');
+        }
+      }
+
       const inv = await tx.purchaseInvoice.create({
         data: {
           storeId: actor.storeId,
@@ -95,7 +165,27 @@ export class PurchaseFinanceService {
         data: { balance: roundMoney(Number(supplier.balance) + totalAmount) },
       });
 
-      return inv;
+      let recordedPayment: any = null;
+      if (shouldConfirmPayment && resolvedSource) {
+        const paymentMethod = resolvedSource === FinancialChannel.CASH ? 'CASH' : 'BANK_TRANSFER';
+        const idemKey = dto.idempotencyKey?.trim() || `pinv-cash-${inv.id}-${crypto.randomUUID()}`;
+        recordedPayment = await this.recordPaymentInTx(tx, actor, {
+          supplierId: dto.supplierId,
+          purchaseInvoiceId: inv.id,
+          amount: totalAmount,
+          method: paymentMethod,
+          reference: dto.paymentReference?.trim() || invoiceNumber,
+          idempotencyKey: idemKey,
+          cashShiftId: dto.cashShiftId,
+          notes: `Immediate cash purchase payment for ${invoiceNumber}`,
+        });
+      }
+
+      const refreshedInv = recordedPayment
+        ? { ...inv, paidAmount: totalAmount, paymentStatus: PaymentStatus.PAID }
+        : inv;
+
+      return { invoice: refreshedInv, payment: recordedPayment };
     });
 
     await this.auditService.log({
@@ -103,14 +193,38 @@ export class PurchaseFinanceService {
       userId: actor.id,
       action: 'PURCHASE_INVOICE_CREATED',
       entityType: 'PurchaseInvoice',
-      entityId: created.id,
-      afterData: { invoiceNumber, totalAmount, supplierId: dto.supplierId },
+      entityId: invoice.id,
+      afterData: {
+        invoiceNumber,
+        totalAmount,
+        supplierId: dto.supplierId,
+        paymentConfirmed: Boolean(payment),
+        paymentMethod: payment?.method ?? null,
+      },
       ipAddress,
     });
 
+    if (payment) {
+      await this.auditService.log({
+        storeId: actor.storeId,
+        userId: actor.id,
+        action: 'SUPPLIER_PAYMENT_CREATED',
+        entityType: 'SupplierPayment',
+        entityId: payment.id,
+        afterData: {
+          supplierId: dto.supplierId,
+          purchaseInvoiceId: invoice.id,
+          amount: Number(payment.amount),
+          method: payment.method,
+        },
+        ipAddress,
+      });
+    }
+
     return {
-      ...created,
-      outstandingAmount: totalAmount,
+      ...invoice,
+      payment,
+      outstandingAmount: roundMoney(totalAmount - Number(invoice.paidAmount)),
     };
   }
 
@@ -126,6 +240,145 @@ export class PurchaseFinanceService {
     });
   }
 
+  private async recordPaymentInTx(
+    tx: any,
+    actor: AuthenticatedUser,
+    params: {
+      supplierId: string;
+      purchaseInvoiceId?: string;
+      amount: number;
+      method: string;
+      reference?: string;
+      idempotencyKey: string;
+      cashShiftId?: string;
+      paidAt?: string;
+      notes?: string;
+    }
+  ) {
+    const existingIdem = await tx.supplierPayment.findUnique({
+      where: { idempotencyKey: params.idempotencyKey },
+    });
+    if (existingIdem) {
+      throw new ConflictException('Duplicate supplier payment idempotencyKey');
+    }
+
+    const supplier = await tx.supplier.findUnique({ where: { id: params.supplierId } });
+    if (!supplier) throw new NotFoundException('Supplier not found');
+
+    const amount = roundMoney(params.amount);
+    const normalizedMethod = params.method.trim().toUpperCase();
+    const isCash = normalizedMethod === 'CASH';
+
+    if (params.purchaseInvoiceId) {
+      const inv = await tx.purchaseInvoice.findFirst({
+        where: {
+          id: params.purchaseInvoiceId,
+          supplierId: params.supplierId,
+          storeId: actor.storeId,
+        },
+      });
+      if (!inv) throw new NotFoundException('Purchase invoice not found for this store/supplier');
+
+      const remaining = roundMoney(Number(inv.totalAmount) - Number(inv.paidAmount));
+      if (amount > remaining) {
+        throw new BadRequestException(
+          `Payment (${amount}) exceeds invoice outstanding amount (${remaining})`
+        );
+      }
+
+      const nextPaid = roundMoney(Number(inv.paidAmount) + amount);
+      const nextStatus =
+        nextPaid >= roundMoney(Number(inv.totalAmount))
+          ? PaymentStatus.PAID
+          : PaymentStatus.PARTIAL;
+
+      await tx.purchaseInvoice.update({
+        where: { id: inv.id },
+        data: { paidAmount: nextPaid, paymentStatus: nextStatus },
+      });
+    }
+
+    let activeShiftId: string | null = null;
+    if (isCash) {
+      const shift = params.cashShiftId
+        ? await tx.cashShift?.findFirst?.({
+            where: { id: params.cashShiftId, storeId: actor.storeId, status: ShiftStatus.OPEN },
+          })
+        : await tx.cashShift?.findFirst?.({
+            where: { storeId: actor.storeId, status: ShiftStatus.OPEN },
+            orderBy: { openedAt: 'desc' },
+          });
+
+      if (params.cashShiftId && !shift) {
+        throw new BadRequestException('Invalid or closed cash shift for this store');
+      }
+      activeShiftId = shift?.id ?? null;
+    }
+
+    const resolvedReference =
+      params.reference?.trim() ||
+      `SPAY-${new Date().getFullYear()}-${crypto.randomInt(100000, 999999)}`;
+    const paidAtDate = params.paidAt ? new Date(params.paidAt) : new Date();
+
+    const createdPayment = await tx.supplierPayment.create({
+      data: {
+        storeId: actor.storeId,
+        supplierId: params.supplierId,
+        purchaseInvoiceId: params.purchaseInvoiceId,
+        amount,
+        method: normalizedMethod,
+        reference: resolvedReference,
+        idempotencyKey: params.idempotencyKey,
+        notes: params.notes?.trim(),
+        paidAt: paidAtDate,
+      },
+      include: { supplier: true, purchaseInvoice: true },
+    });
+
+    await tx.supplier.update({
+      where: { id: params.supplierId },
+      data: { balance: roundMoney(Number(supplier.balance) - amount) },
+    });
+
+    let cashMoveId: string | null = null;
+    if (isCash && activeShiftId && tx.cashMovement?.create) {
+      const cm = await tx.cashMovement.create({
+        data: {
+          cashShiftId: activeShiftId,
+          performedById: actor.id,
+          type: CashMovementType.CASH_OUT,
+          amount,
+          reason: `Supplier payment (${supplier.name}) - ${resolvedReference}`,
+          referenceId: createdPayment.id,
+        },
+      });
+      cashMoveId = cm?.id ?? null;
+    }
+
+    // Record a FinancialMovement for every cash or bank supplier payment so payment movements are never silently skipped even without an open shift
+    if (tx.financialMovement?.create) {
+      await tx.financialMovement.create({
+        data: {
+          storeId: actor.storeId,
+          channel: isCash ? FinancialChannel.CASH : FinancialChannel.BANK,
+          direction: MovementDirection.OUT,
+          amount,
+          sourceType: 'SUPPLIER_PAYMENT',
+          sourceId: createdPayment.id,
+          referenceKey: `SUPPLIER_PAY:${createdPayment.id}`,
+          cashMovementId: cashMoveId,
+          performedById: actor.id,
+          occurredAt: paidAtDate,
+          notes:
+            params.notes?.trim() ||
+            `Supplier payment (${supplier.name}) - ${resolvedReference}`,
+        },
+      });
+    }
+
+    return createdPayment;
+  }
+
   async createPayment(
     actor: AuthenticatedUser,
     dto: CreateSupplierPaymentDto,
@@ -138,62 +391,144 @@ export class PurchaseFinanceService {
       throw new ConflictException('Duplicate supplier payment idempotencyKey');
     }
 
-    const amount = roundMoney(dto.amount);
+    const payment = await this.prisma.$transaction((tx) =>
+      this.recordPaymentInTx(tx, actor, {
+        supplierId: dto.supplierId,
+        purchaseInvoiceId: dto.purchaseInvoiceId,
+        amount: dto.amount,
+        method: dto.method,
+        reference: dto.reference,
+        idempotencyKey: dto.idempotencyKey,
+        cashShiftId: dto.cashShiftId,
+        paidAt: dto.paidAt,
+        notes: dto.notes,
+      })
+    );
 
-    const payment = await this.prisma.$transaction(async (tx) => {
-      const supplier = await tx.supplier.findUnique({ where: { id: dto.supplierId } });
-      if (!supplier) throw new NotFoundException('Supplier not found');
+    await this.auditService.log({
+      storeId: actor.storeId,
+      userId: actor.id,
+      action: 'SUPPLIER_PAYMENT_CREATED',
+      entityType: 'SupplierPayment',
+      entityId: payment.id,
+      afterData: {
+        supplierId: dto.supplierId,
+        amount: Number(payment.amount),
+        method: payment.method,
+        reference: payment.reference,
+      },
+      ipAddress,
+    });
 
-      if (dto.purchaseInvoiceId) {
+    return payment;
+  }
+
+  async updatePayment(
+    actor: AuthenticatedUser,
+    id: string,
+    dto: UpdateSupplierPaymentDto,
+    ipAddress?: string
+  ) {
+    const { before, updated } = await this.prisma.$transaction(async (tx) => {
+      const existing = await tx.supplierPayment.findFirst({
+        where: { id, storeId: actor.storeId },
+      });
+      if (!existing) {
+        throw new NotFoundException('Supplier payment not found for this store');
+      }
+
+      const supplier = await tx.supplier.findUnique({ where: { id: existing.supplierId } });
+      if (!supplier) {
+        throw new NotFoundException('Supplier not found');
+      }
+
+      const oldAmount = roundMoney(Number(existing.amount));
+      const newAmount = dto.amount !== undefined ? roundMoney(dto.amount) : oldAmount;
+      const amountDelta = roundMoney(newAmount - oldAmount);
+
+      const oldMethod = existing.method.trim().toUpperCase();
+      const newMethod = dto.method ? dto.method.trim().toUpperCase() : oldMethod;
+      const oldIsCash = oldMethod === 'CASH';
+      const newIsCash = newMethod === 'CASH';
+
+      const newReference =
+        dto.reference !== undefined
+          ? dto.reference.trim() || existing.reference
+          : existing.reference;
+      const newNotes =
+        dto.notes !== undefined ? dto.notes.trim() || null : existing.notes;
+      const newPaidAt = dto.paidAt ? new Date(dto.paidAt) : existing.paidAt;
+
+      if (existing.purchaseInvoiceId && amountDelta !== 0) {
         const inv = await tx.purchaseInvoice.findFirst({
           where: {
-            id: dto.purchaseInvoiceId,
-            supplierId: dto.supplierId,
+            id: existing.purchaseInvoiceId,
+            supplierId: existing.supplierId,
             storeId: actor.storeId,
           },
         });
-        if (!inv) throw new NotFoundException('Purchase invoice not found for this store/supplier');
-
-        const remaining = roundMoney(Number(inv.totalAmount) - Number(inv.paidAmount));
-        if (amount > remaining) {
-          throw new BadRequestException(
-            `Payment (${amount}) exceeds invoice outstanding amount (${remaining})`
-          );
+        if (inv) {
+          const nextPaid = roundMoney(Number(inv.paidAmount) + amountDelta);
+          const invTotal = roundMoney(Number(inv.totalAmount));
+          if (nextPaid < 0 || nextPaid > invTotal) {
+            throw new BadRequestException(
+              `Updated payment (${newAmount}) results in invalid invoice paid amount (${nextPaid} / ${invTotal})`
+            );
+          }
+          const nextStatus =
+            nextPaid <= 0
+              ? PaymentStatus.UNPAID
+              : nextPaid >= invTotal
+              ? PaymentStatus.PAID
+              : PaymentStatus.PARTIAL;
+          await tx.purchaseInvoice.update({
+            where: { id: inv.id },
+            data: { paidAmount: nextPaid, paymentStatus: nextStatus },
+          });
         }
+      }
 
-        const nextPaid = roundMoney(Number(inv.paidAmount) + amount);
-        const nextStatus =
-          nextPaid >= roundMoney(Number(inv.totalAmount))
-            ? PaymentStatus.PAID
-            : PaymentStatus.PARTIAL;
-
-        await tx.purchaseInvoice.update({
-          where: { id: inv.id },
-          data: { paidAmount: nextPaid, paymentStatus: nextStatus },
+      if (amountDelta !== 0) {
+        await tx.supplier.update({
+          where: { id: supplier.id },
+          data: { balance: roundMoney(Number(supplier.balance) - amountDelta) },
         });
       }
 
-      const createdPayment = await tx.supplierPayment.create({
+      const savedPayment = await tx.supplierPayment.update({
+        where: { id: existing.id },
         data: {
-          storeId: actor.storeId,
-          supplierId: dto.supplierId,
-          purchaseInvoiceId: dto.purchaseInvoiceId,
-          amount,
-          method: dto.method.trim().toUpperCase(),
-          reference: dto.reference?.trim(),
-          idempotencyKey: dto.idempotencyKey,
-          notes: dto.notes?.trim(),
+          amount: newAmount,
+          method: newMethod,
+          reference: newReference,
+          notes: newNotes,
+          paidAt: newPaidAt,
         },
         include: { supplier: true, purchaseInvoice: true },
       });
 
-      await tx.supplier.update({
-        where: { id: dto.supplierId },
-        data: { balance: roundMoney(Number(supplier.balance) - amount) },
-      });
+      const fm = tx.financialMovement?.findFirst
+        ? await tx.financialMovement.findFirst({
+            where: { storeId: actor.storeId, referenceKey: `SUPPLIER_PAY:${existing.id}` },
+          })
+        : null;
 
-      // If physical CASH, link to specified or active open CashShift and record CASH_OUT so Physical Cash Balance stays reconciled
-      if (dto.method.trim().toUpperCase() === 'CASH') {
+      let nextCashMoveId: string | null = fm?.cashMovementId ?? null;
+      const moveReason = `Supplier payment (${supplier.name})${newReference ? ` - ${newReference}` : ''}`;
+
+      if (oldIsCash && newIsCash) {
+        if (nextCashMoveId && tx.cashMovement?.update) {
+          await tx.cashMovement.update({
+            where: { id: nextCashMoveId },
+            data: { amount: newAmount, reason: moveReason },
+          });
+        }
+      } else if (oldIsCash && !newIsCash) {
+        if (nextCashMoveId && tx.cashMovement?.delete) {
+          await tx.cashMovement.delete({ where: { id: nextCashMoveId } });
+        }
+        nextCashMoveId = null;
+      } else if (!oldIsCash && newIsCash) {
         const shift = dto.cashShiftId
           ? await tx.cashShift?.findFirst?.({
               where: { id: dto.cashShiftId, storeId: actor.storeId, status: ShiftStatus.OPEN },
@@ -202,39 +537,68 @@ export class PurchaseFinanceService {
               where: { storeId: actor.storeId, status: ShiftStatus.OPEN },
               orderBy: { openedAt: 'desc' },
             });
-
         if (dto.cashShiftId && !shift) {
           throw new BadRequestException('Invalid or closed cash shift for this store');
         }
-
         if (shift && tx.cashMovement?.create) {
-          await tx.cashMovement.create({
+          const cm = await tx.cashMovement.create({
             data: {
               cashShiftId: shift.id,
               performedById: actor.id,
               type: CashMovementType.CASH_OUT,
-              amount,
-              reason: `Supplier payment (${supplier.name})`,
-              referenceId: createdPayment.id,
+              amount: newAmount,
+              reason: moveReason,
+              referenceId: existing.id,
             },
           });
+          nextCashMoveId = cm?.id ?? null;
         }
       }
 
-      return createdPayment;
+      if (fm && tx.financialMovement?.update) {
+        await tx.financialMovement.update({
+          where: { id: fm.id },
+          data: {
+            channel: newIsCash ? FinancialChannel.CASH : FinancialChannel.BANK,
+            amount: newAmount,
+            cashMovementId: nextCashMoveId,
+            occurredAt: newPaidAt,
+            notes: newNotes || moveReason,
+          },
+        });
+      }
+
+      return {
+        before: {
+          amount: oldAmount,
+          method: oldMethod,
+          reference: existing.reference,
+          paidAt: existing.paidAt,
+          notes: existing.notes,
+        },
+        updated: savedPayment,
+      };
     });
 
     await this.auditService.log({
       storeId: actor.storeId,
       userId: actor.id,
-      action: 'SUPPLIER_PAYMENT_CREATED',
+      action: 'SUPPLIER_PAYMENT_UPDATED',
       entityType: 'SupplierPayment',
-      entityId: payment.id,
-      afterData: { supplierId: dto.supplierId, amount, method: payment.method },
+      entityId: updated.id,
+      beforeData: before,
+      afterData: {
+        supplierId: updated.supplierId,
+        amount: Number(updated.amount),
+        method: updated.method,
+        reference: updated.reference,
+        paidAt: updated.paidAt,
+        notes: updated.notes,
+      },
       ipAddress,
     });
 
-    return payment;
+    return updated;
   }
 
   // ============================================================================

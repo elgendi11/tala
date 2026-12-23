@@ -62,6 +62,11 @@ enum PurchaseOrderStatus {
   CANCELLED
 }
 
+enum PurchasePaymentType {
+  CASH
+  CREDIT
+}
+
 enum PaymentStatus {
   UNPAID
   PARTIAL
@@ -126,6 +131,33 @@ enum MovementDirection {
   OUT
 }
 
+enum PublishStatus {
+  DRAFT
+  SCHEDULED
+  PUBLISHED
+  ARCHIVED
+}
+
+enum BannerPlacement {
+  HERO
+  SIDE_1
+  SIDE_2
+}
+
+enum BannerDestinationType {
+  PRODUCT
+  CATEGORY
+  COLLECTION
+  NEW_ARRIVALS
+  INTERNAL_PAGE
+  EXTERNAL_URL
+}
+
+enum MediaType {
+  IMAGE
+  VIDEO
+}
+
 // ============================================================================
 // CORE & RBAC
 // ============================================================================
@@ -162,6 +194,10 @@ model Store {
   cashShifts         CashShift[]
   auditLogs          AuditLog[]
   productOffers      ProductOffer[]
+  websiteSettings    WebsiteSettings?
+  websiteBanners     WebsiteBanner[]
+  websiteStoryGroups WebsiteStoryGroup[]
+  websiteCollections WebsiteCollection[]
 
   @@map("stores")
 }
@@ -337,7 +373,8 @@ model Category {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  products Product[]
+  products    Product[]
+  websiteMeta WebsiteCategoryMeta?
 
   @@map("categories")
 }
@@ -377,9 +414,11 @@ model Product {
 
   category          Category           @relation(fields: [categoryId], references: [id])
   brand             Brand?             @relation(fields: [brandId], references: [id])
-  variants          ProductVariant[]
-  images            ProductImage[]
-  promotionProducts PromotionProduct[]
+  variants            ProductVariant[]
+  images              ProductImage[]
+  promotionProducts   PromotionProduct[]
+  websiteMeta         WebsiteProductMeta?
+  websiteCollections  WebsiteCollectionProduct[]
 
   @@index([categoryId])
   @@index([brandId])
@@ -780,9 +819,10 @@ model Supplier {
   address        String?  @db.VarChar(255)
   taxNumber      String?  @db.VarChar(64)
   notes          String?  @db.Text
-  leadTimeDays   Int      @default(14)
-  openingBalance Decimal  @default(0) @db.Decimal(14, 2)
-  balance        Decimal  @default(0) @db.Decimal(14, 2)
+  leadTimeDays       Int       @default(14)
+  openingBalance     Decimal   @default(0) @db.Decimal(14, 2)
+  openingBalanceDate DateTime?
+  balance            Decimal   @default(0) @db.Decimal(14, 2)
   isActive       Boolean  @default(true)
   isArchived     Boolean  @default(false)
   createdAt      DateTime @default(now())
@@ -808,6 +848,8 @@ model PurchaseOrder {
   totalCost         Decimal             @db.Decimal(14, 2)
   eta               DateTime?
   notes             String?             @db.Text
+  paymentType       PurchasePaymentType @default(CREDIT)
+  paymentSource     FinancialChannel?
   status            PurchaseOrderStatus @default(DRAFT)
   submittedAt       DateTime?
   approvedAt        DateTime?
@@ -1276,5 +1318,214 @@ model DiscountApproval {
   approvedBy User? @relation(fields: [approvedById], references: [id])
 
   @@map("discount_approvals")
+}
+
+// ============================================================================
+// PUBLIC WEBSITE CMS (ADDITIVE — ZERO MUTATION TO ERP CORE)
+// ============================================================================
+
+model WebsiteSettings {
+  id                       String   @id @default(uuid()) @db.Uuid
+  storeId                  String   @unique @db.Uuid
+  isLive                   Boolean  @default(false)
+  enablePublicAvailability Boolean  @default(true)
+  siteName                 String   @default("TALA") @db.VarChar(150)
+  siteNameAr               String   @default("تالا") @db.VarChar(150)
+  logoUrl                  String?  @db.VarChar(512)
+  faviconUrl               String?  @db.VarChar(512)
+  defaultLang              String   @default("ar") @db.VarChar(8)
+  contactPhone             String?  @db.VarChar(64)
+  contactEmail             String?  @db.VarChar(160)
+  storeAddress             String?  @db.VarChar(255)
+  storeAddressAr           String?  @db.VarChar(255)
+  socialLinks              Json?
+  defaultSeoTitle          String?  @db.VarChar(180)
+  defaultSeoTitleAr        String?  @db.VarChar(180)
+  defaultSeoDescription    String?  @db.VarChar(320)
+  defaultSeoDescriptionAr  String?  @db.VarChar(320)
+  homepageSections         Json?
+  createdAt                DateTime @default(now())
+  updatedAt                DateTime @updatedAt
+
+  store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@map("website_settings")
+}
+
+model WebsiteBanner {
+  id              String                @id @default(uuid()) @db.Uuid
+  storeId         String                @db.Uuid
+  placement       BannerPlacement       @default(HERO)
+  status          PublishStatus         @default(DRAFT)
+  desktopImageUrl String                @db.VarChar(512)
+  tabletImageUrl  String?               @db.VarChar(512)
+  mobileImageUrl  String?               @db.VarChar(512)
+  videoUrl        String?               @db.VarChar(512)
+  headline        String?               @db.VarChar(180)
+  headlineAr      String?               @db.VarChar(180)
+  subtitle        String?               @db.VarChar(240)
+  subtitleAr      String?               @db.VarChar(240)
+  description     String?               @db.Text
+  descriptionAr   String?               @db.Text
+  ctaLabel        String?               @db.VarChar(80)
+  ctaLabelAr      String?               @db.VarChar(80)
+  destinationType BannerDestinationType @default(NEW_ARRIVALS)
+  destinationRef  String?               @db.VarChar(512)
+  displayOrder    Int                   @default(0)
+  autoplay        Boolean               @default(true)
+  durationMs      Int                   @default(5500)
+  transitionStyle String                @default("CURTAIN_CROSSFADE") @db.VarChar(48)
+  publishAt       DateTime?
+  expiresAt       DateTime?
+  createdAt       DateTime              @default(now())
+  updatedAt       DateTime              @updatedAt
+
+  store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@index([storeId, placement, status, displayOrder])
+  @@map("website_banners")
+}
+
+model WebsiteStoryGroup {
+  id            String        @id @default(uuid()) @db.Uuid
+  storeId       String        @db.Uuid
+  title         String        @db.VarChar(120)
+  titleAr       String        @db.VarChar(120)
+  coverImageUrl String        @db.VarChar(512)
+  status        PublishStatus @default(DRAFT)
+  displayOrder  Int           @default(0)
+  publishAt     DateTime?
+  expiresAt     DateTime?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  store Store              @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  items WebsiteStoryItem[]
+
+  @@index([storeId, status, displayOrder])
+  @@map("website_story_groups")
+}
+
+model WebsiteStoryItem {
+  id              String                 @id @default(uuid()) @db.Uuid
+  groupId         String                 @db.Uuid
+  mediaType       MediaType              @default(IMAGE)
+  mediaUrl        String                 @db.VarChar(512)
+  thumbnailUrl    String?                @db.VarChar(512)
+  durationMs      Int                    @default(5000)
+  displayOrder    Int                    @default(0)
+  title           String?                @db.VarChar(140)
+  titleAr         String?                @db.VarChar(140)
+  description     String?                @db.VarChar(320)
+  descriptionAr   String?                @db.VarChar(320)
+  ctaLabel        String?                @db.VarChar(80)
+  ctaLabelAr      String?                @db.VarChar(80)
+  destinationType BannerDestinationType?
+  destinationRef  String?                @db.VarChar(512)
+  status          PublishStatus          @default(DRAFT)
+  publishAt       DateTime?
+  expiresAt       DateTime?
+  createdAt       DateTime               @default(now())
+  updatedAt       DateTime               @updatedAt
+
+  group WebsiteStoryGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+
+  @@index([groupId, status, displayOrder])
+  @@map("website_story_items")
+}
+
+model WebsiteCategoryMeta {
+  id               String   @id @default(uuid()) @db.Uuid
+  categoryId       String   @unique @db.Uuid
+  isVisible        Boolean  @default(false)
+  isFeatured       Boolean  @default(false)
+  slug             String   @unique @db.VarChar(120)
+  displayName      String?  @db.VarChar(140)
+  displayNameAr    String?  @db.VarChar(140)
+  description      String?  @db.Text
+  descriptionAr    String?  @db.Text
+  coverImageUrl    String?  @db.VarChar(512)
+  mobileImageUrl   String?  @db.VarChar(512)
+  displayOrder     Int      @default(0)
+  seoTitle         String?  @db.VarChar(180)
+  seoTitleAr       String?  @db.VarChar(180)
+  seoDescription   String?  @db.VarChar(320)
+  seoDescriptionAr String?  @db.VarChar(320)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  category Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@index([isVisible, isFeatured, displayOrder])
+  @@map("website_category_meta")
+}
+
+model WebsiteProductMeta {
+  id               String   @id @default(uuid()) @db.Uuid
+  productId        String   @unique @db.Uuid
+  isPublished      Boolean  @default(false)
+  isFeatured       Boolean  @default(false)
+  isNewArrival     Boolean  @default(false)
+  showPrice        Boolean  @default(true)
+  showAvailability Boolean @default(true)
+  slug             String   @unique @db.VarChar(160)
+  displayName      String?  @db.VarChar(180)
+  displayNameAr    String?  @db.VarChar(180)
+  description      String?  @db.Text
+  descriptionAr    String?  @db.Text
+  galleryUrls      Json?
+  seoTitle         String?  @db.VarChar(180)
+  seoTitleAr       String?  @db.VarChar(180)
+  seoDescription   String?  @db.VarChar(320)
+  seoDescriptionAr String?  @db.VarChar(320)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([isPublished, isFeatured, isNewArrival])
+  @@map("website_product_meta")
+}
+
+model WebsiteCollection {
+  id               String        @id @default(uuid()) @db.Uuid
+  storeId          String        @db.Uuid
+  slug             String        @unique @db.VarChar(140)
+  title            String        @db.VarChar(160)
+  titleAr          String        @db.VarChar(160)
+  description      String?       @db.Text
+  descriptionAr    String?       @db.Text
+  coverImageUrl    String?       @db.VarChar(512)
+  status           PublishStatus @default(DRAFT)
+  displayOrder     Int           @default(0)
+  publishAt        DateTime?
+  expiresAt        DateTime?
+  seoTitle         String?       @db.VarChar(180)
+  seoTitleAr       String?       @db.VarChar(180)
+  seoDescription   String?       @db.VarChar(320)
+  seoDescriptionAr String?       @db.VarChar(320)
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  store    Store                      @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  products WebsiteCollectionProduct[]
+
+  @@index([storeId, status, displayOrder])
+  @@map("website_collections")
+}
+
+model WebsiteCollectionProduct {
+  id           String   @id @default(uuid()) @db.Uuid
+  collectionId String   @db.Uuid
+  productId    String   @db.Uuid
+  displayOrder Int      @default(0)
+  createdAt    DateTime @default(now())
+
+  collection WebsiteCollection @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+  product    Product           @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([collectionId, productId])
+  @@index([collectionId, displayOrder])
+  @@map("website_collection_products")
 }
 

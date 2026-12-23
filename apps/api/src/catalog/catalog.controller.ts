@@ -6,10 +6,19 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Query,
+  Req,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Request } from 'express';
 import { CatalogService } from './catalog.service';
-import { CreateBrandDto, CreateCategoryDto, UpdateCategoryDto } from './dto/catalog.dto';
+import {
+  CreateBrandDto,
+  CreateCategoryDto,
+  ListCategoriesQueryDto,
+  UpdateCategoryDto,
+} from './dto/catalog.dto';
+import { AuthenticatedUser, CurrentUser } from '../auth/decorators/current-user.decorator';
 import { RequirePermissions } from '../auth/decorators/permissions.decorator';
 
 @ApiTags('Catalog')
@@ -20,23 +29,32 @@ export class CatalogController {
 
   @Get('categories')
   @RequirePermissions('products:view')
-  @ApiOperation({ summary: 'List accessory categories (AR & EN)' })
-  listCategories() {
-    return this.catalogService.listCategories();
+  @ApiOperation({ summary: 'List product categories with product counts (supports search & status filter)' })
+  listCategories(@Query() query: ListCategoriesQueryDto) {
+    return this.catalogService.listCategories(query);
   }
 
   @Post('categories')
   @RequirePermissions('products:create')
-  @ApiOperation({ summary: 'Create accessory category' })
-  createCategory(@Body() dto: CreateCategoryDto) {
-    return this.catalogService.createCategory(dto);
+  @ApiOperation({ summary: 'Create product category (duplicate code/name protected)' })
+  createCategory(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Body() dto: CreateCategoryDto,
+    @Req() req: Request
+  ) {
+    return this.catalogService.createCategory(actor, dto, req.ip);
   }
 
   @Patch('categories/:id')
   @RequirePermissions('products:edit')
-  @ApiOperation({ summary: 'Update accessory category' })
-  updateCategory(@Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateCategoryDto) {
-    return this.catalogService.updateCategory(id, dto);
+  @ApiOperation({ summary: 'Update product category names or activate/deactivate it' })
+  updateCategory(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateCategoryDto,
+    @Req() req: Request
+  ) {
+    return this.catalogService.updateCategory(actor, id, dto, req.ip);
   }
 
   @Get('brands')
@@ -53,4 +71,3 @@ export class CatalogController {
     return this.catalogService.createBrand(dto);
   }
 }
-

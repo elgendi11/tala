@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   ParseUUIDPipe,
@@ -72,6 +73,17 @@ export class SuppliersController {
     @Req() req: Request
   ) {
     return this.suppliersService.archive(actor, id, req.ip);
+  }
+
+  @Delete(':id')
+  @RequirePermissions('suppliers.edit')
+  @ApiOperation({ summary: 'Delete supplier if no financial or procurement records exist' })
+  remove(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Req() req: Request
+  ) {
+    return this.suppliersService.remove(actor, id, req.ip);
   }
 
   @Get(':id/purchases')

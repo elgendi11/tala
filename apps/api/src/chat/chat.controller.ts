@@ -4,7 +4,7 @@ import { SkipThrottle } from '@nestjs/throttler';
 import { Observable } from 'rxjs';
 import { AuthenticatedUser, CurrentUser } from '../auth/decorators/current-user.decorator';
 import { ChatService } from './chat.service';
-import { ListChatMessagesQueryDto, MarkChatReadDto, SendChatMessageDto } from './dto/chat.dto';
+import { ChatTypingDto, ListChatMessagesQueryDto, MarkChatReadDto, SendChatMessageDto } from './dto/chat.dto';
 
 @ApiTags('Team Chat')
 @ApiBearerAuth()
@@ -37,6 +37,13 @@ export class ChatController {
   @ApiOperation({ summary: 'Mark private messages from a colleague as read' })
   markRead(@CurrentUser() actor: AuthenticatedUser, @Body() dto: MarkChatReadDto) {
     return this.chatService.markRead(actor, dto.peerId);
+  }
+
+  @Post('typing')
+  @SkipThrottle()
+  @ApiOperation({ summary: 'Broadcast real-time typing indicator' })
+  sendTyping(@CurrentUser() actor: AuthenticatedUser, @Body() dto: ChatTypingDto) {
+    return this.chatService.sendTyping(actor, dto);
   }
 
   @Sse('stream')

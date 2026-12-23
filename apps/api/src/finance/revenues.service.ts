@@ -20,6 +20,7 @@ import {
   CreateManualRevenueDto,
   CreateRevenueCategoryDto,
   ListRevenuesQueryDto,
+  UpdateRevenueCategoryDto,
 } from './dto/finance.dto';
 
 const POS_MANAGED_SOURCE_TYPES = new Set([
@@ -42,13 +43,113 @@ export class RevenuesService {
     });
   }
 
-  async createCategory(dto: CreateRevenueCategoryDto) {
-    const dup = await this.prisma.revenueCategory.findUnique({ where: { name: dto.name.trim() } });
+  async createCategory(
+    dto: CreateRevenueCategoryDto,
+    actor?: AuthenticatedUser,
+    ipAddress?: string
+  ) {
+    const name = dto.name.trim();
+    const nameAr = dto.nameAr.trim();
+    if (!name || !nameAr) {
+      throw new BadRequestException('Category English and Arabic names are required');
+    }
+
+    const existing = await this.prisma.revenueCategory.findMany({
+      select: { id: true, name: true, nameAr: true },
+    });
+    const dup = existing.find(
+      (c) =>
+        c.name.trim().toLowerCase() === name.toLowerCase() ||
+        c.nameAr.trim().toLowerCase() === nameAr.toLowerCase()
+    );
     if (dup) throw new ConflictException('Revenue category already exists');
 
-    return this.prisma.revenueCategory.create({
-      data: { name: dto.name.trim(), nameAr: dto.nameAr.trim() },
+    try {
+      const created = await this.prisma.revenueCategory.create({
+        data: { name, nameAr },
+      });
+
+      if (actor) {
+        await this.auditService.log({
+          storeId: actor.storeId,
+          userId: actor.id,
+          action: 'REVENUE_CATEGORY_CREATED',
+          entityType: 'RevenueCategory',
+          entityId: created.id,
+          afterData: { name: created.name, nameAr: created.nameAr },
+          ipAddress,
+        });
+      }
+
+      return created;
+    } catch (err: any) {
+      if (err?.code === 'P2002') {
+        throw new ConflictException('Revenue category already exists');
+      }
+      throw err;
+    }
+  }
+
+  async updateCategory(
+    id: string,
+    dto: UpdateRevenueCategoryDto,
+    actor?: AuthenticatedUser,
+    ipAddress?: string
+  ) {
+    const current = await this.prisma.revenueCategory.findUnique({ where: { id } });
+    if (!current) {
+      throw new NotFoundException('Revenue category not found');
+    }
+
+    const nextName = dto.name !== undefined ? dto.name.trim() : current.name;
+    const nextNameAr = dto.nameAr !== undefined ? dto.nameAr.trim() : current.nameAr;
+
+    if (!nextName || !nextNameAr) {
+      throw new BadRequestException('Category English and Arabic names cannot be empty');
+    }
+
+    const existing = await this.prisma.revenueCategory.findMany({
+      select: { id: true, name: true, nameAr: true },
     });
+    const dup = existing.find(
+      (c) =>
+        c.id !== id &&
+        (c.name.trim().toLowerCase() === nextName.toLowerCase() ||
+          c.nameAr.trim().toLowerCase() === nextNameAr.toLowerCase())
+    );
+    if (dup) {
+      throw new ConflictException('Revenue category with this name already exists');
+    }
+
+    try {
+      const updated = await this.prisma.revenueCategory.update({
+        where: { id },
+        data: {
+          name: nextName,
+          nameAr: nextNameAr,
+        },
+      });
+
+      if (actor) {
+        await this.auditService.log({
+          storeId: actor.storeId,
+          userId: actor.id,
+          action: 'REVENUE_CATEGORY_UPDATED',
+          entityType: 'RevenueCategory',
+          entityId: updated.id,
+          beforeData: { name: current.name, nameAr: current.nameAr },
+          afterData: { name: updated.name, nameAr: updated.nameAr },
+          ipAddress,
+        });
+      }
+
+      return updated;
+    } catch (err: any) {
+      if (err?.code === 'P2002') {
+        throw new ConflictException('Revenue category with this name already exists');
+      }
+      throw err;
+    }
   }
 
   async listRevenues(actor: AuthenticatedUser, query: ListRevenuesQueryDto) {

@@ -23,6 +23,7 @@ import {
   CreateRecurringExpenseDto,
   ListExpensesQueryDto,
   PayExpenseDto,
+  UpdateExpenseCategoryDto,
   UpdateExpenseDto,
 } from './dto/finance.dto';
 
@@ -50,17 +51,117 @@ export class ExpensesService {
     });
   }
 
-  async createCategory(dto: CreateExpenseCategoryDto) {
-    const dup = await this.prisma.expenseCategory.findUnique({ where: { name: dto.name.trim() } });
+  async createCategory(
+    dto: CreateExpenseCategoryDto,
+    actor?: AuthenticatedUser,
+    ipAddress?: string
+  ) {
+    const name = dto.name.trim();
+    const nameAr = dto.nameAr.trim();
+    if (!name || !nameAr) {
+      throw new BadRequestException('Category English and Arabic names are required');
+    }
+
+    const existing = await this.prisma.expenseCategory.findMany({
+      select: { id: true, name: true, nameAr: true },
+    });
+    const dup = existing.find(
+      (c) =>
+        c.name.trim().toLowerCase() === name.toLowerCase() ||
+        c.nameAr.trim().toLowerCase() === nameAr.toLowerCase()
+    );
     if (dup) throw new ConflictException('Expense category already exists');
 
-    return this.prisma.expenseCategory.create({
-      data: {
-        name: dto.name.trim(),
-        nameAr: dto.nameAr.trim(),
-        parentId: dto.parentId ?? null,
-      },
+    try {
+      const created = await this.prisma.expenseCategory.create({
+        data: {
+          name,
+          nameAr,
+          parentId: dto.parentId ?? null,
+        },
+      });
+
+      if (actor) {
+        await this.auditService.log({
+          storeId: actor.storeId,
+          userId: actor.id,
+          action: 'EXPENSE_CATEGORY_CREATED',
+          entityType: 'ExpenseCategory',
+          entityId: created.id,
+          afterData: { name: created.name, nameAr: created.nameAr },
+          ipAddress,
+        });
+      }
+
+      return created;
+    } catch (err: any) {
+      if (err?.code === 'P2002') {
+        throw new ConflictException('Expense category already exists');
+      }
+      throw err;
+    }
+  }
+
+  async updateCategory(
+    id: string,
+    dto: UpdateExpenseCategoryDto,
+    actor?: AuthenticatedUser,
+    ipAddress?: string
+  ) {
+    const current = await this.prisma.expenseCategory.findUnique({ where: { id } });
+    if (!current) {
+      throw new NotFoundException('Expense category not found');
+    }
+
+    const nextName = dto.name !== undefined ? dto.name.trim() : current.name;
+    const nextNameAr = dto.nameAr !== undefined ? dto.nameAr.trim() : current.nameAr;
+
+    if (!nextName || !nextNameAr) {
+      throw new BadRequestException('Category English and Arabic names cannot be empty');
+    }
+
+    const existing = await this.prisma.expenseCategory.findMany({
+      select: { id: true, name: true, nameAr: true },
     });
+    const dup = existing.find(
+      (c) =>
+        c.id !== id &&
+        (c.name.trim().toLowerCase() === nextName.toLowerCase() ||
+          c.nameAr.trim().toLowerCase() === nextNameAr.toLowerCase())
+    );
+    if (dup) {
+      throw new ConflictException('Expense category with this name already exists');
+    }
+
+    try {
+      const updated = await this.prisma.expenseCategory.update({
+        where: { id },
+        data: {
+          name: nextName,
+          nameAr: nextNameAr,
+        },
+      });
+
+      if (actor) {
+        await this.auditService.log({
+          storeId: actor.storeId,
+          userId: actor.id,
+          action: 'EXPENSE_CATEGORY_UPDATED',
+          entityType: 'ExpenseCategory',
+          entityId: updated.id,
+          beforeData: { name: current.name, nameAr: current.nameAr },
+          afterData: { name: updated.name, nameAr: updated.nameAr },
+          ipAddress,
+        });
+      }
+
+      return updated;
+    } catch (err: any) {
+      if (err?.code === 'P2002') {
+        throw new ConflictException('Expense category with this name already exists');
+      }
+      throw err;
+    }
   }
 
   async listExpenses(actor: AuthenticatedUser, query: ListExpensesQueryDto) {

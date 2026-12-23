@@ -23,6 +23,7 @@ import { SettingsModule } from './settings/settings.module';
 import { RealtimeModule } from './realtime/realtime.module';
 import { ChatModule } from './chat/chat.module';
 import { SearchModule } from './search/search.module';
+import { WebsiteModule } from './website/website.module';
 import { JwtAuthGuard } from './auth/guards/jwt-auth.guard';
 import { RolesGuard } from './auth/guards/roles.guard';
 import { PermissionsGuard } from './auth/guards/permissions.guard';
@@ -51,6 +52,7 @@ import { PermissionsGuard } from './auth/guards/permissions.guard';
     RealtimeModule,
     ChatModule,
     SearchModule,
+    WebsiteModule,
   ],
   providers: [
     { provide: APP_GUARD, useClass: ThrottlerGuard },

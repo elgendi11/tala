@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { AuthenticatedUser } from '../auth/decorators/current-user.decorator';
@@ -21,6 +21,9 @@ export interface StatementLine {
   credit: number;
   runningBalance: number;
   notes?: string | null;
+  paymentId?: string;
+  method?: string;
+  purchaseInvoiceId?: string | null;
 }
 
 @Injectable()
@@ -91,6 +94,7 @@ export class SuppliersService {
 
   async create(actor: AuthenticatedUser, dto: CreateSupplierDto, ipAddress?: string) {
     const opening = roundMoney(dto.openingBalance ?? 0);
+    const openingDate = dto.openingBalanceDate ? new Date(dto.openingBalanceDate) : new Date();
     const created = await this.prisma.supplier.create({
       data: {
         name: dto.name.trim(),
@@ -104,6 +108,7 @@ export class SuppliersService {
         notes: dto.notes?.trim(),
         leadTimeDays: dto.leadTimeDays ?? 14,
         openingBalance: opening,
+        openingBalanceDate: openingDate,
         balance: opening,
       },
     });
@@ -114,7 +119,11 @@ export class SuppliersService {
       action: 'SUPPLIER_CREATED',
       entityType: 'Supplier',
       entityId: created.id,
-      afterData: { name: created.name, openingBalance: opening },
+      afterData: {
+        name: created.name,
+        openingBalance: opening,
+        openingBalanceDate: openingDate.toISOString(),
+      },
       ipAddress,
     });
 
@@ -130,6 +139,15 @@ export class SuppliersService {
     const existing = await this.prisma.supplier.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException('Supplier not found');
 
+    const hasOpeningChange = dto.openingBalance !== undefined;
+    const nextOpening = hasOpeningChange
+      ? roundMoney(dto.openingBalance!)
+      : roundMoney(Number(existing.openingBalance));
+    const openingDelta = roundMoney(nextOpening - Number(existing.openingBalance));
+    const nextBalance = hasOpeningChange
+      ? roundMoney(Number(existing.balance) + openingDelta)
+      : undefined;
+
     const updated = await this.prisma.supplier.update({
       where: { id },
       data: {
@@ -143,6 +161,10 @@ export class SuppliersService {
         ...(dto.taxNumber !== undefined ? { taxNumber: dto.taxNumber?.trim() || null } : {}),
         ...(dto.notes !== undefined ? { notes: dto.notes?.trim() || null } : {}),
         ...(dto.leadTimeDays !== undefined ? { leadTimeDays: dto.leadTimeDays } : {}),
+        ...(hasOpeningChange ? { openingBalance: nextOpening, balance: nextBalance } : {}),
+        ...(dto.openingBalanceDate !== undefined
+          ? { openingBalanceDate: dto.openingBalanceDate ? new Date(dto.openingBalanceDate) : null }
+          : {}),
         ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
       },
     });
@@ -153,7 +175,19 @@ export class SuppliersService {
       action: 'SUPPLIER_UPDATED',
       entityType: 'Supplier',
       entityId: id,
-      afterData: { name: updated.name, isActive: updated.isActive },
+      beforeData: hasOpeningChange
+        ? {
+            openingBalance: Number(existing.openingBalance),
+            balance: Number(existing.balance),
+          }
+        : undefined,
+      afterData: {
+        name: updated.name,
+        isActive: updated.isActive,
+        ...(hasOpeningChange
+          ? { openingBalance: nextOpening, balance: nextBalance }
+          : {}),
+      },
       ipAddress,
     });
 
@@ -179,6 +213,59 @@ export class SuppliersService {
     });
 
     return archived;
+  }
+
+  async remove(actor: AuthenticatedUser, id: string, ipAddress?: string) {
+    const existing = await this.prisma.supplier.findUnique({
+      where: { id },
+      include: {
+        _count: {
+          select: {
+            purchaseOrders: true,
+            purchaseInvoices: true,
+            payments: true,
+            purchaseReturns: true,
+          },
+        },
+      },
+    });
+    if (!existing) throw new NotFoundException('Supplier not found');
+
+    const counts = (existing as any)._count ?? {
+      purchaseOrders: 0,
+      purchaseInvoices: 0,
+      payments: 0,
+      purchaseReturns: 0,
+    };
+    const totalLinked =
+      (counts.purchaseOrders ?? 0) +
+      (counts.purchaseInvoices ?? 0) +
+      (counts.payments ?? 0) +
+      (counts.purchaseReturns ?? 0);
+
+    if (totalLinked > 0) {
+      throw new BadRequestException(
+        'Cannot delete a supplier with recorded purchase orders, invoices, payments, or returns; archive instead'
+      );
+    }
+
+    await this.prisma.supplier.delete({ where: { id } });
+
+    await this.auditService.log({
+      storeId: actor.storeId,
+      userId: actor.id,
+      action: 'SUPPLIER_DELETED',
+      entityType: 'Supplier',
+      entityId: id,
+      beforeData: {
+        name: existing.name,
+        nameAr: existing.nameAr,
+        openingBalance: Number(existing.openingBalance),
+      },
+      ipAddress,
+    });
+
+    return { deleted: true, id };
   }
 
   async getPurchases(id: string) {
@@ -207,7 +294,7 @@ export class SuppliersService {
     const openingBalance = roundMoney(Number(supplier.openingBalance));
     if (openingBalance !== 0) {
       rawEvents.push({
-        date: supplier.createdAt,
+        date: supplier.openingBalanceDate ?? supplier.createdAt,
         type: 'OPENING_BALANCE',
         reference: 'OPENING',
         debit: openingBalance > 0 ? 0 : Math.abs(openingBalance),
@@ -235,6 +322,9 @@ export class SuppliersService {
         debit: roundMoney(Number(pay.amount)),
         credit: 0,
         notes: pay.notes || `${pay.method} payment`,
+        paymentId: pay.id,
+        method: pay.method,
+        purchaseInvoiceId: pay.purchaseInvoiceId ?? null,
       });
     }
 
@@ -271,6 +361,7 @@ export class SuppliersService {
         name: supplier.name,
         nameAr: supplier.nameAr,
         recordedBalance: roundMoney(Number(supplier.balance)),
+        openingBalanceDate: supplier.openingBalanceDate ?? supplier.createdAt,
       },
       summary: {
         openingBalance,

@@ -85,7 +85,21 @@ function createCatalogInventoryPrismaMock() {
       },
     },
     category: {
-      findMany: async () => [...categories],
+      findMany: async ({ include }: any = {}) =>
+        categories.map((c) =>
+          include?._count
+            ? { ...c, _count: { products: products.filter((p) => p.categoryId === c.id && !p.isArchived).length } }
+            : { ...c }
+        ),
+      findFirst: async ({ where }: any) =>
+        categories.find((c) =>
+          (where?.OR ?? []).some(
+            (cl: any) =>
+              (cl.code !== undefined && c.code === cl.code) ||
+              (cl.name?.equals !== undefined && c.name.toLowerCase() === cl.name.equals.toLowerCase()) ||
+              (cl.nameAr?.equals !== undefined && c.nameAr === cl.nameAr.equals)
+          )
+        ) || null,
       findUnique: async ({ where }: any) =>
         categories.find((c) => (where.id ? c.id === where.id : c.code === where.code)) || null,
       create: async ({ data }: any) => {
@@ -93,10 +107,12 @@ function createCatalogInventoryPrismaMock() {
         categories.push(c);
         return c;
       },
-      update: async ({ where, data }: any) => {
+      update: async ({ where, data, include }: any) => {
         const c = categories.find((x) => x.id === where.id);
         Object.assign(c, data);
-        return c;
+        return include?._count
+          ? { ...c, _count: { products: products.filter((p) => p.categoryId === c.id && !p.isArchived).length } }
+          : c;
       },
     },
     brand: {

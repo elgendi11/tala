@@ -11,7 +11,8 @@ export type RealtimeEventType =
   | 'INVENTORY_UPDATED'
   | 'CASH_SHIFT_UPDATED'
   | 'OFFER_UPDATED'
-  | 'CHAT_MESSAGE';
+  | 'CHAT_MESSAGE'
+  | 'CHAT_TYPING';
 
 export interface StoreRealtimeEvent {
   id: string;
@@ -55,8 +56,19 @@ export class RealtimeEventsService {
     return event;
   }
 
+  /** Broadcast a transient live event (e.g. typing indicator) without persisting to recent history. */
+  emitTransient(input: EmitStoreEventInput): StoreRealtimeEvent {
+    const event: StoreRealtimeEvent = {
+      ...input,
+      id: crypto.randomUUID(),
+      createdAt: new Date().toISOString(),
+    };
+    this.stream$.next(event);
+    return event;
+  }
+
   private isVisibleToUser(ev: StoreRealtimeEvent, userId?: string): boolean {
-    if (ev.type !== 'CHAT_MESSAGE') return true;
+    if (ev.type !== 'CHAT_MESSAGE' && ev.type !== 'CHAT_TYPING') return true;
     const recipientId = ev.meta?.recipientId as string | null | undefined;
     if (!recipientId) return true;
     if (!userId) return false;

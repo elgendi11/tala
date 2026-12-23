@@ -25,6 +25,7 @@ import {
   CreateSupplierPaymentDto,
   ListPurchasesQueryDto,
   UpdatePurchaseOrderDto,
+  UpdateSupplierPaymentDto,
 } from './dto/purchasing.dto';
 import { AuthenticatedUser, CurrentUser } from '../auth/decorators/current-user.decorator';
 import { RequirePermissions } from '../auth/decorators/permissions.decorator';
@@ -169,6 +170,18 @@ export class PurchasingController {
     @Req() req: Request
   ) {
     return this.financeService.createPayment(actor, dto, req.ip);
+  }
+
+  @Patch('supplier-payments/:id')
+  @RequirePermissions('supplier_payments.create')
+  @ApiOperation({ summary: 'Edit an existing supplier payment and reconcile balances and cash/bank movements' })
+  updatePayment(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateSupplierPaymentDto,
+    @Req() req: Request
+  ) {
+    return this.financeService.updatePayment(actor, id, dto, req.ip);
   }
 
   // Purchase Returns

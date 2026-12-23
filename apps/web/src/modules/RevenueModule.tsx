@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { TrendingUp, Receipt, Wallet, RotateCcw, Plus, CheckCircle2, Printer } from 'lucide-react';
+import { TrendingUp, Receipt, Wallet, RotateCcw, Plus, CheckCircle2, Printer, Tags, Pencil } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { PageHeader } from '../components/ui/PageHeader';
@@ -106,6 +106,14 @@ export const RevenueModule: React.FC = () => {
   const [revNotes, setRevNotes] = useState('');
   const [manualErr, setManualErr] = useState<string | null>(null);
 
+  // Revenue Categories modal
+  const [catModalOpen, setCatModalOpen] = useState(false);
+  const [editingCatId, setEditingCatId] = useState<string | null>(null);
+  const [catNameEn, setCatNameEn] = useState('');
+  const [catNameAr, setCatNameAr] = useState('');
+  const [catSubmitting, setCatSubmitting] = useState(false);
+  const [catErr, setCatErr] = useState<string | null>(null);
+
   // Return modal
   const [previewInvoice, setPreviewInvoice] = useState<ApiSalesInvoice | null>(null);
   const [returnTarget, setReturnTarget] = useState<ApiSalesInvoice | null>(null);
@@ -147,6 +155,90 @@ export const RevenueModule: React.FC = () => {
   useEffect(() => {
     loadSales();
   }, [loadSales]);
+
+  const resetCatForm = () => {
+    setEditingCatId(null);
+    setCatNameEn('');
+    setCatNameAr('');
+    setCatErr(null);
+  };
+
+  const openCatModal = () => {
+    resetCatForm();
+    setCatModalOpen(true);
+  };
+
+  const handleEditCategory = (cat: ApiRevenueCategory) => {
+    setEditingCatId(cat.id);
+    setCatNameEn(cat.name);
+    setCatNameAr(cat.nameAr);
+    setCatErr(null);
+  };
+
+  const handleCatSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCatErr(null);
+    const trimmedEn = catNameEn.trim();
+    const trimmedAr = catNameAr.trim();
+    if (!trimmedEn || !trimmedAr) {
+      setCatErr(
+        lang === 'ar'
+          ? 'يرجى إدخال اسم التصنيف بالإنجليزية والعربية'
+          : 'Please enter both English and Arabic category names'
+      );
+      return;
+    }
+
+    setCatSubmitting(true);
+    try {
+      if (editingCatId) {
+        const updated = await apiRequest<ApiRevenueCategory>(`/v1/revenue-categories/${editingCatId}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ name: trimmedEn, nameAr: trimmedAr }),
+        });
+        setRevCategories((prev) =>
+          prev
+            .map((c) => (c.id === updated.id ? updated : c))
+            .sort((a, b) => a.name.localeCompare(b.name))
+        );
+        pushNotification({
+          title: 'Category Updated',
+          titleAr: 'تم تحديث التصنيف',
+          message: `Income category "${updated.name}" updated.`,
+          messageAr: `تم تحديث تصنيف الإيراد "${updated.nameAr}".`,
+          type: 'success',
+        });
+      } else {
+        const created = await apiRequest<ApiRevenueCategory>('/v1/revenue-categories', {
+          method: 'POST',
+          body: JSON.stringify({ name: trimmedEn, nameAr: trimmedAr }),
+        });
+        setRevCategories((prev) =>
+          [...prev, created].sort((a, b) => a.name.localeCompare(b.name))
+        );
+        setRevCategoryId(created.id);
+        pushNotification({
+          title: 'Category Created',
+          titleAr: 'تم إنشاء التصنيف',
+          message: `Income category "${created.name}" created.`,
+          messageAr: `تم إنشاء تصنيف الإيراد "${created.nameAr}".`,
+          type: 'success',
+        });
+      }
+      resetCatForm();
+      await loadSales();
+    } catch (err) {
+      setCatErr(
+        err instanceof ApiError
+          ? err.message
+          : lang === 'ar'
+          ? 'فشل حفظ تصنيف الإيراد'
+          : 'Failed to save income category'
+      );
+    } finally {
+      setCatSubmitting(false);
+    }
+  };
 
   const handleManualSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -476,9 +568,14 @@ export const RevenueModule: React.FC = () => {
         subtitle={t.revenue.subtitle}
         actions={
           hasPermission('revenue.create') && (
-            <Button variant="primary" icon={<Plus size={16} />} onClick={() => setManualOpen(true)}>
-              {lang === 'ar' ? 'تسجيل إيراد آخر' : 'Record Other Revenue'}
-            </Button>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <Button variant="glass" icon={<Tags size={16} />} onClick={openCatModal}>
+                {lang === 'ar' ? 'تصنيفات الإيرادات' : 'Income Categories'}
+              </Button>
+              <Button variant="primary" icon={<Plus size={16} />} onClick={() => setManualOpen(true)}>
+                {lang === 'ar' ? 'تسجيل إيراد آخر' : 'Record Other Revenue'}
+              </Button>
+            </div>
           )
         }
       />
@@ -562,12 +659,28 @@ export const RevenueModule: React.FC = () => {
       >
         <form onSubmit={handleManualSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           {manualErr && <div className="field-error">{manualErr}</div>}
-          <Select
-            label={lang === 'ar' ? 'تصنيف الإيراد' : 'Revenue Category'}
-            value={revCategoryId}
-            onChange={(e) => setRevCategoryId(e.target.value)}
-            options={revCategories.map((c) => ({ value: c.id, label: lang === 'ar' ? c.nameAr : c.name }))}
-          />
+          <div style={{ display: 'flex', alignItems: 'flex-end', gap: 8 }}>
+            <div style={{ flex: 1 }}>
+              <Select
+                label={lang === 'ar' ? 'تصنيف الإيراد' : 'Revenue Category'}
+                value={revCategoryId}
+                onChange={(e) => setRevCategoryId(e.target.value)}
+                options={revCategories.map((c) => ({ value: c.id, label: lang === 'ar' ? c.nameAr : c.name }))}
+              />
+            </div>
+            {hasPermission('revenue.create') && (
+              <Button
+                type="button"
+                variant="glass"
+                size="sm"
+                icon={<Plus size={14} />}
+                onClick={openCatModal}
+                style={{ marginBottom: 2 }}
+              >
+                {lang === 'ar' ? 'تصنيف' : 'Category'}
+              </Button>
+            )}
+          </div>
           <Input
             label={lang === 'ar' ? 'العميل / الجهة الدافعة' : 'Payer / Client'}
             value={payerName}
@@ -626,6 +739,110 @@ export const RevenueModule: React.FC = () => {
         </form>
       </Modal>
 
+      <Modal
+        open={catModalOpen}
+        onClose={() => {
+          setCatModalOpen(false);
+          resetCatForm();
+        }}
+        title={lang === 'ar' ? 'إدارة تصنيفات الإيرادات الأخرى' : 'Manage Other Income Categories'}
+        maxWidth={540}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <form onSubmit={handleCatSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            {catErr && <div className="field-error">{catErr}</div>}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <Input
+                label={lang === 'ar' ? 'الاسم بالإنجليزية' : 'English Name'}
+                value={catNameEn}
+                onChange={(e) => setCatNameEn(e.target.value)}
+                placeholder="e.g. Consulting Fee"
+                required
+              />
+              <Input
+                label={lang === 'ar' ? 'الاسم بالعربية' : 'Arabic Name'}
+                value={catNameAr}
+                onChange={(e) => setCatNameAr(e.target.value)}
+                placeholder="مثال: رسوم استشارات"
+                required
+              />
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              {editingCatId && (
+                <Button type="button" variant="glass" size="sm" onClick={resetCatForm}>
+                  {t.common.cancel}
+                </Button>
+              )}
+              <Button type="submit" variant="primary" size="sm" disabled={catSubmitting}>
+                {editingCatId
+                  ? lang === 'ar'
+                    ? 'حفظ التعديل'
+                    : 'Save Changes'
+                  : lang === 'ar'
+                  ? 'إضافة تصنيف'
+                  : 'Add Category'}
+              </Button>
+            </div>
+          </form>
+
+          <div
+            style={{
+              borderTop: '1px solid var(--border-subtle)',
+              paddingTop: 12,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+              maxHeight: 280,
+              overflowY: 'auto',
+            }}
+          >
+            <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>
+              {lang === 'ar'
+                ? `التصنيفات الحالية (${revCategories.length})`
+                : `Existing Categories (${revCategories.length})`}
+            </div>
+            {revCategories.length === 0 ? (
+              <div style={{ fontSize: 13, color: 'var(--text-muted)', padding: '8px 0' }}>
+                {lang === 'ar' ? 'لا توجد تصنيفات بعد' : 'No categories yet'}
+              </div>
+            ) : (
+              revCategories.map((cat) => (
+                <div
+                  key={cat.id}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    padding: '8px 10px',
+                    borderRadius: 8,
+                    background: 'var(--bg-subtle, rgba(255,255,255,0.04))',
+                    border:
+                      editingCatId === cat.id
+                        ? '1px solid var(--accent-primary)'
+                        : '1px solid var(--border-subtle)',
+                  }}
+                >
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    <span style={{ fontSize: 13, fontWeight: 600 }}>{cat.name}</span>
+                    <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{cat.nameAr}</span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="glass"
+                    size="sm"
+                    icon={<Pencil size={13} />}
+                    onClick={() => handleEditCategory(cat)}
+                  >
+                    {lang === 'ar' ? 'تعديل' : 'Edit'}
+                  </Button>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      </Modal>
+
       {previewInvoice && (
         <InvoicePreviewModal
           open={true}
@@ -672,12 +889,14 @@ export const RevenueModule: React.FC = () => {
               label={t.products.name}
               value={returnItemId}
               onChange={(e) => setReturnItemId(e.target.value)}
-              options={returnTarget.items.map((item) => {
-                const returned = item.returnItems.reduce((s, r) => s + r.quantity, 0);
+              options={(returnTarget.items ?? []).map((item) => {
+                const returned = (item.returnItems ?? []).reduce((s, r) => s + r.quantity, 0);
                 const rem = item.quantity - returned;
+                const sku = item.variant?.sku ?? '';
+                const prodName = lang === 'ar' ? (item.variant?.product?.nameAr ?? item.variant?.product?.name ?? '') : (item.variant?.product?.name ?? '');
                 return {
                   value: item.id,
-                  label: `${item.variant.sku} — ${lang === 'ar' ? item.variant.product.nameAr : item.variant.product.name} (${lang === 'ar' ? `متبقي ${rem}` : `${rem} left`})`,
+                  label: `${sku} — ${prodName} (${lang === 'ar' ? `متبقي ${rem}` : `${rem} left`})`,
                 };
               })}
             />

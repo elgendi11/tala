@@ -27,6 +27,7 @@ export interface DashboardControlCenterResponse {
     code: string;
     name: string;
     nameAr: string;
+    address?: string | null;
     currency: string;
     defaultLanguage: string;
   };

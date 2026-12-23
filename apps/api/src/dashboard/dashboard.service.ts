@@ -264,8 +264,9 @@ export class DashboardService {
       store: {
         id: actor.storeId,
         code: store?.code ?? 'CAI-01',
-        name: store?.name ?? 'TALA Boutique',
-        nameAr: store?.nameAr ?? 'بوتيك تلا',
+        name: store?.name ?? 'TALA Main — Hay Al-Gamea, Fayoum',
+        nameAr: store?.nameAr ?? 'تلا الرئيسي — حي الجامعة، الفيوم',
+        address: store?.address ?? 'حي الجامعة، الفيوم',
         currency: store?.settings?.defaultCurrency ?? 'EGP',
         defaultLanguage: store?.settings?.defaultLanguage ?? 'ar',
       },

@@ -1,5 +1,10 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { PurchaseOrderStatus, PurchaseReturnCondition } from '@prisma/client';
+import {
+  FinancialChannel,
+  PurchaseOrderStatus,
+  PurchasePaymentType,
+  PurchaseReturnCondition,
+} from '@prisma/client';
 import { Type } from 'class-transformer';
 import {
   ArrayNotEmpty,
@@ -72,6 +77,16 @@ export class CreatePurchaseOrderDto {
   @IsString()
   notes?: string;
 
+  @ApiPropertyOptional({ enum: PurchasePaymentType, default: PurchasePaymentType.CREDIT })
+  @IsOptional()
+  @IsEnum(PurchasePaymentType)
+  paymentType?: PurchasePaymentType = PurchasePaymentType.CREDIT;
+
+  @ApiPropertyOptional({ enum: FinancialChannel })
+  @IsOptional()
+  @IsEnum(FinancialChannel)
+  paymentSource?: FinancialChannel;
+
   @ApiProperty({ type: [PurchaseOrderItemDto] })
   @IsArray()
   @ArrayNotEmpty()
@@ -81,6 +96,11 @@ export class CreatePurchaseOrderDto {
 }
 
 export class UpdatePurchaseOrderDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsUUID()
+  supplierId?: string;
+
   @ApiPropertyOptional()
   @IsOptional()
   @IsDateString()
@@ -104,6 +124,16 @@ export class UpdatePurchaseOrderDto {
   @IsOptional()
   @IsString()
   notes?: string;
+
+  @ApiPropertyOptional({ enum: PurchasePaymentType })
+  @IsOptional()
+  @IsEnum(PurchasePaymentType)
+  paymentType?: PurchasePaymentType;
+
+  @ApiPropertyOptional({ enum: FinancialChannel })
+  @IsOptional()
+  @IsEnum(FinancialChannel)
+  paymentSource?: FinancialChannel;
 
   @ApiPropertyOptional({ type: [PurchaseOrderItemDto] })
   @IsOptional()
@@ -277,6 +307,31 @@ export class CreatePurchaseInvoiceDto {
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   taxTotal?: number = 0;
+
+  @ApiPropertyOptional({ default: false })
+  @IsOptional()
+  @IsBoolean()
+  confirmPayment?: boolean = false;
+
+  @ApiPropertyOptional({ enum: FinancialChannel })
+  @IsOptional()
+  @IsEnum(FinancialChannel)
+  paymentSource?: FinancialChannel;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  paymentReference?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  idempotencyKey?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsUUID()
+  cashShiftId?: string;
 }
 
 export class CreateSupplierPaymentDto {
@@ -309,6 +364,46 @@ export class CreateSupplierPaymentDto {
   @IsString()
   @IsNotEmpty()
   idempotencyKey!: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsUUID()
+  cashShiftId?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsDateString()
+  paidAt?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  notes?: string;
+}
+
+export class UpdateSupplierPaymentDto {
+  @ApiPropertyOptional({ example: 25000 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  amount?: number;
+
+  @ApiPropertyOptional({ example: 'CASH' })
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  method?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  reference?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsDateString()
+  paidAt?: string;
 
   @ApiPropertyOptional()
   @IsOptional()

@@ -43,6 +43,7 @@ interface RoleOption {
   code: string;
   name: string;
   nameAr: string;
+  permissions?: { code: string }[];
 }
 
 interface ShiftMeta {
@@ -79,8 +80,14 @@ interface ShiftActivityResponse {
 export const UsersModule: React.FC = () => {
   const { t, lang, formatMoney, pushNotification } = useApp();
   const { hasPermission, user: currentUser } = useAuth();
+  const canCreate = hasPermission('users:create');
+  const canEditProfile = hasPermission('users:edit');
   const canManage = hasPermission('users:manage');
-  const canEdit = hasPermission('users:edit') || canManage;
+  const isSuperAdmin = currentUser?.roles?.includes('SUPER_ADMIN') ?? false;
+  const isOwner = currentUser?.roles?.includes('OWNER') ?? false;
+  const actorPermSet = new Set(
+    (currentUser?.permissions ?? []).map((p) => p.replace('.', ':'))
+  );
 
   const [users, setUsers] = useState<ApiUserItem[]>([]);
   const [availableRoles, setAvailableRoles] = useState<RoleOption[]>([]);
@@ -102,6 +109,8 @@ export const UsersModule: React.FC = () => {
   const [editTarget, setEditTarget] = useState<ApiUserItem | null>(null);
   const [editName, setEditName] = useState('');
   const [editNameAr, setEditNameAr] = useState('');
+  const [editEmail, setEditEmail] = useState('');
+  const [editPassword, setEditPassword] = useState('');
   const [editPhone, setEditPhone] = useState('');
   const [editRoleCodes, setEditRoleCodes] = useState<string[]>([]);
   const [editError, setEditError] = useState<string | null>(null);
@@ -188,7 +197,16 @@ export const UsersModule: React.FC = () => {
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canCreate) return;
     setFormError(null);
+    if (!roleCode) {
+      setFormError(
+        lang === 'ar'
+          ? 'لا توجد أدوار مصرح بها ضمن نطاق صلاحياتك'
+          : 'No assignable roles available within your permission scope'
+      );
+      return;
+    }
     try {
       await apiRequest('/v1/users', {
         method: 'POST',
@@ -217,6 +235,8 @@ export const UsersModule: React.FC = () => {
     setEditTarget(user);
     setEditName(user.fullName);
     setEditNameAr(user.fullNameAr);
+    setEditEmail(user.email);
+    setEditPassword('');
     setEditPhone(user.phone ?? '');
     setEditRoleCodes(user.roles.map((r) => r.code));
     setEditError(null);
@@ -231,25 +251,32 @@ export const UsersModule: React.FC = () => {
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editTarget) return;
-    if (editRoleCodes.length === 0) {
+    const editingRolesAllowed = canManage && editTarget.id !== currentUser?.id;
+    if (editingRolesAllowed && editRoleCodes.length === 0) {
       setEditError(lang === 'ar' ? 'يجب اختيار دور واحد على الأقل' : 'Select at least one role');
       return;
     }
     setEditError(null);
     setSavingEdit(true);
     try {
-      await apiRequest(`/v1/users/${editTarget.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          fullName: editName,
-          fullNameAr: editNameAr || editName,
-          phone: editPhone || undefined,
-        }),
-      });
+      if (canEditProfile) {
+        await apiRequest(`/v1/users/${editTarget.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            fullName: editName,
+            fullNameAr: editNameAr || editName,
+            phone: editPhone || undefined,
+            ...(editEmail.trim() && editEmail.trim().toLowerCase() !== editTarget.email
+              ? { email: editEmail.trim().toLowerCase() }
+              : {}),
+            ...(editPassword.trim() ? { password: editPassword.trim() } : {}),
+          }),
+        });
+      }
 
       const originalCodes = editTarget.roles.map((r) => r.code).sort().join(',');
       const nextCodes = [...editRoleCodes].sort().join(',');
-      if (canManage && editTarget.id !== currentUser?.id && originalCodes !== nextCodes) {
+      if (editingRolesAllowed && originalCodes !== nextCodes) {
         await apiRequest(`/v1/users/${editTarget.id}/roles`, {
           method: 'PATCH',
           body: JSON.stringify({ roleCodes: editRoleCodes }),
@@ -312,15 +339,32 @@ export const UsersModule: React.FC = () => {
     }
   };
 
-  const assignableRoles = availableRoles.length
-    ? availableRoles.filter((r) => r.code !== 'SUPER_ADMIN')
-    : [
-        { id: '1', code: 'STORE_MANAGER', name: formatRoleLabel('STORE_MANAGER', 'en'), nameAr: formatRoleLabel('STORE_MANAGER', 'ar') },
-        { id: '2', code: 'ACCOUNTANT', name: formatRoleLabel('ACCOUNTANT', 'en'), nameAr: formatRoleLabel('ACCOUNTANT', 'ar') },
-        { id: '3', code: 'INVENTORY_MANAGER', name: formatRoleLabel('INVENTORY_MANAGER', 'en'), nameAr: formatRoleLabel('INVENTORY_MANAGER', 'ar') },
-        { id: '4', code: 'CASHIER', name: formatRoleLabel('CASHIER', 'en'), nameAr: formatRoleLabel('CASHIER', 'ar') },
-        { id: '5', code: 'SALES_EMPLOYEE', name: formatRoleLabel('SALES_EMPLOYEE', 'en'), nameAr: formatRoleLabel('SALES_EMPLOYEE', 'ar') },
-      ];
+  const isRoleWithinScope = (r: RoleOption): boolean => {
+    if (r.code === 'SUPER_ADMIN' && !isSuperAdmin) return false;
+    if (r.code === 'OWNER' && !isSuperAdmin && !isOwner) return false;
+    if (isSuperAdmin) return true;
+    return (r.permissions ?? []).every((p) => actorPermSet.has(p.code.replace('.', ':')));
+  };
+
+  const assignableRoles = (
+    availableRoles.length
+      ? availableRoles
+      : [
+          { id: '1', code: 'STORE_MANAGER', name: formatRoleLabel('STORE_MANAGER', 'en'), nameAr: formatRoleLabel('STORE_MANAGER', 'ar') },
+          { id: '2', code: 'ACCOUNTANT', name: formatRoleLabel('ACCOUNTANT', 'en'), nameAr: formatRoleLabel('ACCOUNTANT', 'ar') },
+          { id: '3', code: 'INVENTORY_MANAGER', name: formatRoleLabel('INVENTORY_MANAGER', 'en'), nameAr: formatRoleLabel('INVENTORY_MANAGER', 'ar') },
+          { id: '4', code: 'CASHIER', name: formatRoleLabel('CASHIER', 'en'), nameAr: formatRoleLabel('CASHIER', 'ar') },
+          { id: '5', code: 'SALES_EMPLOYEE', name: formatRoleLabel('SALES_EMPLOYEE', 'en'), nameAr: formatRoleLabel('SALES_EMPLOYEE', 'ar') },
+        ]
+  ).filter(isRoleWithinScope);
+
+  const canManageTarget = (target: ApiUserItem): boolean => {
+    if (isSuperAdmin) return true;
+    const codes = target.roles.map((rl) => rl.code);
+    if (codes.includes('SUPER_ADMIN')) return false;
+    if (codes.includes('OWNER') && !isOwner) return false;
+    return true;
+  };
 
   const columns: Column<ApiUserItem>[] = [
     {
@@ -380,7 +424,7 @@ export const UsersModule: React.FC = () => {
       align: 'end',
       render: (r) => (
         <div className="table-actions" style={{ display: 'flex', gap: 6, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
-          {canEdit && (
+          {(canEditProfile || (canManage && r.id !== currentUser?.id)) && canManageTarget(r) && (
             <Button
               variant="gold-glass"
               size="sm"
@@ -390,7 +434,7 @@ export const UsersModule: React.FC = () => {
               {t.common.edit}
             </Button>
           )}
-          {canManage && r.id !== currentUser?.id && (
+          {canManage && r.id !== currentUser?.id && canManageTarget(r) && (
             <>
               <Button
                 variant={r.isActive ? 'danger' : 'glass'}
@@ -431,8 +475,18 @@ export const UsersModule: React.FC = () => {
         title={t.users.title}
         subtitle={t.users.subtitle}
         actions={
-          hasPermission('users:create') && (
-            <Button variant="primary" icon={<UserPlus size={16} />} onClick={() => setCreateOpen(true)}>
+          canCreate && (
+            <Button
+              variant="primary"
+              icon={<UserPlus size={16} />}
+              onClick={() => {
+                if (!assignableRoles.some((r) => r.code === roleCode)) {
+                  setRoleCode(assignableRoles[0]?.code ?? '');
+                }
+                setFormError(null);
+                setCreateOpen(true);
+              }}
+            >
               {t.users.inviteUser}
             </Button>
           )
@@ -533,23 +587,58 @@ export const UsersModule: React.FC = () => {
       >
         <form onSubmit={handleSaveEdit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           {editError && <div className="field-error">{editError}</div>}
-          <Input
-            label={lang === 'ar' ? 'الاسم الكامل (بالإنجليزية)' : 'Full Name (EN)'}
-            value={editName}
-            onChange={(e) => setEditName(e.target.value)}
-            required
-          />
-          <Input
-            label={lang === 'ar' ? 'الاسم الكامل (بالعربية)' : 'Full Name (AR)'}
-            value={editNameAr}
-            onChange={(e) => setEditNameAr(e.target.value)}
-            required
-          />
-          <Input
-            label={lang === 'ar' ? 'رقم الجوال' : 'Phone'}
-            value={editPhone}
-            onChange={(e) => setEditPhone(e.target.value)}
-          />
+          {canEditProfile && (
+            <>
+              <Input
+                label={lang === 'ar' ? 'الاسم الكامل (بالإنجليزية)' : 'Full Name (EN)'}
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+                required
+              />
+              <Input
+                label={lang === 'ar' ? 'الاسم الكامل (بالعربية)' : 'Full Name (AR)'}
+                value={editNameAr}
+                onChange={(e) => setEditNameAr(e.target.value)}
+                required
+              />
+              <Input
+                label={lang === 'ar' ? 'رقم الجوال' : 'Phone'}
+                value={editPhone}
+                onChange={(e) => setEditPhone(e.target.value)}
+              />
+              <div
+                style={{
+                  padding: 12,
+                  borderRadius: 12,
+                  background: 'var(--surface-glass)',
+                  border: '1px solid var(--border-subtle)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                }}
+              >
+                <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--gold-primary)' }}>
+                  {lang === 'ar'
+                    ? 'بيانات الدخول (الويب وتطبيق الموبايل)'
+                    : 'Login Credentials (Web & Mobile App)'}
+                </div>
+                <Input
+                  label={lang === 'ar' ? 'البريد الإلكتروني للدخول' : 'Login Email'}
+                  type="email"
+                  value={editEmail}
+                  onChange={(e) => setEditEmail(e.target.value)}
+                  required
+                />
+                <Input
+                  label={lang === 'ar' ? 'كلمة مرور جديدة (اتركه فارغاً للإبقاء على الحالية)' : 'New Password (leave blank to keep current)'}
+                  type="password"
+                  value={editPassword}
+                  onChange={(e) => setEditPassword(e.target.value)}
+                  placeholder={lang === 'ar' ? '8 أحرف على الأقل (كبيرة وصغيرة ورقم ورمز)' : 'Min 8 chars, upper, lower, number, symbol'}
+                />
+              </div>
+            </>
+          )}
 
           {canManage && editTarget?.id !== currentUser?.id && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>

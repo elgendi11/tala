@@ -32,6 +32,14 @@ interface ChatMessageItem {
   };
 }
 
+interface ChatTypingEvent {
+  senderId: string;
+  senderName: string;
+  senderNameAr: string;
+  recipientId: string | null;
+  isTyping: boolean;
+}
+
 export const ChatModule: React.FC = () => {
   const { lang, pushNotification } = useApp();
   const { user } = useAuth();
@@ -44,9 +52,13 @@ export const ChatModule: React.FC = () => {
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [typingUser, setTypingUser] = useState<string | null>(null);
+
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const selectedPeerRef = useRef<string | null>(null);
   selectedPeerRef.current = selectedPeerId;
+  const typingTimerRef = useRef<number | null>(null);
+  const lastTypingSentRef = useRef<number>(0);
 
   const loadContacts = useCallback(async () => {
     try {
@@ -60,6 +72,7 @@ export const ChatModule: React.FC = () => {
   const loadMessages = useCallback(async (peerId: string | null) => {
     setLoadingMessages(true);
     setError(null);
+    setTypingUser(null);
     try {
       const qs = peerId ? `?peerId=${encodeURIComponent(peerId)}` : '';
       const res = await apiRequest<{ items: ChatMessageItem[] }>(`/v1/chat/messages${qs}`);
@@ -86,7 +99,7 @@ export const ChatModule: React.FC = () => {
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length]);
+  }, [messages.length, typingUser]);
 
   // Real-time SSE chat stream using authenticated fetch
   useEffect(() => {
@@ -97,7 +110,7 @@ export const ChatModule: React.FC = () => {
       while (active) {
         const token = getAccessToken();
         if (!token) {
-          await new Promise((r) => setTimeout(r, 1500));
+          await new Promise((r) => setTimeout(r, 1000));
           continue;
         }
         try {
@@ -109,7 +122,7 @@ export const ChatModule: React.FC = () => {
             signal: controller.signal,
           });
           if (!res.ok || !res.body) {
-            await new Promise((r) => setTimeout(r, 3000));
+            await new Promise((r) => setTimeout(r, 2000));
             continue;
           }
           const reader = res.body.getReader();
@@ -133,7 +146,24 @@ export const ChatModule: React.FC = () => {
               } else if (line === '') {
                 const raw = dataLines.join('\n').trim();
                 dataLines = [];
-                if (raw && eventType !== 'HEARTBEAT') {
+                if (raw && eventType === 'CHAT_TYPING') {
+                  try {
+                    const tEv = JSON.parse(raw) as ChatTypingEvent;
+                    const activePeer = selectedPeerRef.current;
+                    const matchesThread = activePeer
+                      ? tEv.senderId === activePeer && tEv.recipientId === user?.id
+                      : tEv.recipientId === null && tEv.senderId !== user?.id;
+                    if (matchesThread) {
+                      setTypingUser(tEv.isTyping ? (ar ? tEv.senderNameAr : tEv.senderName) : null);
+                      if (typingTimerRef.current) window.clearTimeout(typingTimerRef.current);
+                      if (tEv.isTyping) {
+                        typingTimerRef.current = window.setTimeout(() => setTypingUser(null), 3000);
+                      }
+                    }
+                  } catch {
+                    // Ignore malformed typing payload
+                  }
+                } else if (raw && eventType !== 'HEARTBEAT') {
                   try {
                     const msg = JSON.parse(raw) as ChatMessageItem;
                     const activePeer = selectedPeerRef.current;
@@ -143,6 +173,7 @@ export const ChatModule: React.FC = () => {
                       : msg.recipientId === null;
 
                     if (belongsToActiveThread) {
+                      setTypingUser(null);
                       setMessages((prev) =>
                         prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]
                       );
@@ -172,7 +203,7 @@ export const ChatModule: React.FC = () => {
           }
         } catch {
           if (!active) break;
-          await new Promise((r) => setTimeout(r, 3000));
+          await new Promise((r) => setTimeout(r, 2000));
         }
       }
     }
@@ -181,15 +212,56 @@ export const ChatModule: React.FC = () => {
     return () => {
       active = false;
       controller.abort();
+      if (typingTimerRef.current) window.clearTimeout(typingTimerRef.current);
     };
-  }, [user?.id, loadContacts, pushNotification]);
+  }, [user?.id, ar, loadContacts, pushNotification]);
+
+  const notifyTyping = (isTyping: boolean) => {
+    const now = Date.now();
+    if (isTyping && now - lastTypingSentRef.current < 1500) return;
+    lastTypingSentRef.current = now;
+    apiRequest('/v1/chat/typing', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...(selectedPeerId ? { recipientId: selectedPeerId } : {}),
+        isTyping,
+      }),
+    }).catch(() => {});
+  };
+
+  const handleDraftChange = (val: string) => {
+    setDraft(val);
+    notifyTyping(val.trim().length > 0);
+  };
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = draft.trim();
     if (!trimmed || sending) return;
+
+    const tempId = `temp-${Date.now()}`;
+    const optimistic: ChatMessageItem = {
+      id: tempId,
+      storeId: user?.storeId ?? '',
+      senderId: user?.id ?? '',
+      recipientId: selectedPeerId,
+      body: trimmed,
+      readAt: null,
+      createdAt: new Date().toISOString(),
+      sender: {
+        id: user?.id ?? '',
+        fullName: user?.fullName ?? '',
+        fullNameAr: user?.fullNameAr ?? '',
+        roles: [],
+      },
+    };
+
+    setDraft('');
+    notifyTyping(false);
+    setMessages((prev) => [...prev, optimistic]);
     setSending(true);
     setError(null);
+
     try {
       const created = await apiRequest<ChatMessageItem>('/v1/chat/messages', {
         method: 'POST',
@@ -198,9 +270,15 @@ export const ChatModule: React.FC = () => {
           ...(selectedPeerId ? { recipientId: selectedPeerId } : {}),
         }),
       });
-      setDraft('');
-      setMessages((prev) => (prev.some((m) => m.id === created.id) ? prev : [...prev, created]));
+      setMessages((prev) => {
+        const withoutTemp = prev.filter((m) => m.id !== tempId);
+        return withoutTemp.some((m) => m.id === created.id)
+          ? withoutTemp
+          : [...withoutTemp, created];
+      });
     } catch (err) {
+      setMessages((prev) => prev.filter((m) => m.id !== tempId));
+      setDraft(trimmed);
       setError(err instanceof ApiError ? err.message : 'Failed to send message');
     } finally {
       setSending(false);
@@ -215,8 +293,8 @@ export const ChatModule: React.FC = () => {
         title={ar ? 'دردشة الفريق والرسائل الخاصة' : 'Team & Private Chat'}
         subtitle={
           ar
-            ? 'تواصل لحظي بين المالك والموظفين مع إشعارات فورية على الويب والموبايل'
-            : 'Real-time store group channel and private 1-to-1 messaging with instant mobile alerts'
+            ? 'تواصل لحظي بين المالك والموظفين مع مؤشر الكتابة وإشعارات فورية'
+            : 'Real-time store group channel and private 1-to-1 messaging with live typing indicator'
         }
       />
 
@@ -392,8 +470,12 @@ export const ChatModule: React.FC = () => {
                     ? 'غرفة الفريق العامة'
                     : 'Team Group Chat'}
                 </div>
-                <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                  {selectedPeer
+                <div style={{ fontSize: 11.5, color: typingUser ? 'var(--gold-primary)' : 'var(--text-muted)' }}>
+                  {typingUser
+                    ? ar
+                      ? `${typingUser} يكتب الآن...`
+                      : `${typingUser} is typing...`
+                    : selectedPeer
                     ? ar
                       ? 'محادثة خاصة مشفرة ومباشرة'
                       : 'Private 1-to-1 conversation'
@@ -480,6 +562,22 @@ export const ChatModule: React.FC = () => {
                 );
               })
             )}
+            {typingUser && (
+              <div
+                style={{
+                  alignSelf: 'flex-start',
+                  padding: '6px 12px',
+                  borderRadius: 999,
+                  background: 'rgba(216, 180, 116, 0.12)',
+                  border: '1px solid rgba(216, 180, 116, 0.35)',
+                  color: 'var(--gold-primary)',
+                  fontSize: 12,
+                  fontWeight: 600,
+                }}
+              >
+                {ar ? `${typingUser} يكتب الآن...` : `${typingUser} is typing...`}
+              </div>
+            )}
             <div ref={messagesEndRef} />
           </div>
 
@@ -496,7 +594,7 @@ export const ChatModule: React.FC = () => {
             <input
               type="text"
               value={draft}
-              onChange={(e) => setDraft(e.target.value)}
+              onChange={(e) => handleDraftChange(e.target.value)}
               placeholder={
                 selectedPeer
                   ? ar
@@ -517,7 +615,7 @@ export const ChatModule: React.FC = () => {
                 outline: 'none',
               }}
             />
-            <Button variant="primary" type="submit" disabled={sending || !draft.trim()} icon={<Send size={15} />}>
+            <Button variant="primary" type="submit" disabled={!draft.trim()} icon={<Send size={15} />}>
               {ar ? 'إرسال' : 'Send'}
             </Button>
           </form>

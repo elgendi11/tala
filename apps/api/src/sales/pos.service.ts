@@ -117,7 +117,7 @@ export class PosService {
 
   listPaymentMethods() {
     return this.prisma.paymentMethod.findMany({
-      where: { isActive: true },
+      where: { isActive: true, code: { not: 'MADA' } },
       orderBy: { code: 'asc' },
     });
   }
@@ -310,14 +310,19 @@ export class PosService {
         lineTotal: Decimal;
       }[] = [];
 
+      let allocatedExtraSoFar = new Decimal(0);
       for (let idx = 0; idx < computedLines.length; idx++) {
         const cl = computedLines[idx];
+        const isLastLine = idx === computedLines.length - 1;
         const shareExtra =
           afterLineDiscounts.gt(0) && extraInvoiceDiscount.gt(0)
-            ? dMoney(
-                cl.lineNetAfterLineDiscount.div(afterLineDiscounts).mul(extraInvoiceDiscount)
-              )
+            ? isLastLine
+              ? dMoney(extraInvoiceDiscount.minus(allocatedExtraSoFar))
+              : dMoney(
+                  cl.lineNetAfterLineDiscount.div(afterLineDiscounts).mul(extraInvoiceDiscount)
+                )
             : new Decimal(0);
+        allocatedExtraSoFar = allocatedExtraSoFar.plus(shareExtra);
         const totalItemDiscount = dMoney(cl.lineDiscount.plus(shareExtra));
         const netTaxable = dMoney(Decimal.max(0, cl.lineGross.minus(totalItemDiscount)));
 
@@ -359,6 +364,9 @@ export class PosService {
 
       for (const p of dto.payments) {
         const code = p.paymentMethodCode.trim().toUpperCase();
+        if (code === 'MADA') {
+          throw new BadRequestException(`Unsupported or inactive payment method: ${code}`);
+        }
         const pm = await tx.paymentMethod.findUnique({ where: { code } });
         if (!pm || !pm.isActive) {
           throw new BadRequestException(`Unsupported or inactive payment method: ${code}`);

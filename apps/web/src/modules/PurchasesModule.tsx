@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Plus, PackageCheck, CheckCircle2, XCircle, Send, FileText, CreditCard } from 'lucide-react';
+import { Plus, PackageCheck, CheckCircle2, XCircle, Send, FileText, CreditCard, Pencil } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { PageHeader } from '../components/ui/PageHeader';
@@ -25,6 +25,8 @@ interface ApiPurchaseOrder {
   id: string;
   poNumber: string;
   status: 'DRAFT' | 'PENDING_APPROVAL' | 'APPROVED' | 'PARTIALLY_RECEIVED' | 'FULLY_RECEIVED' | 'CANCELLED';
+  paymentType?: 'CASH' | 'CREDIT';
+  paymentSource?: 'CASH' | 'BANK' | null;
   totalCost: string | number;
   eta: string | null;
   supplier: { id: string; name: string; nameAr: string };
@@ -79,12 +81,15 @@ export const PurchasesModule: React.FC = () => {
   const [apiError, setApiError] = useState<string | null>(null);
   const [search, setSearch] = useState(globalSearch);
 
-  // Create PO state
+  // Create / Edit PO state
   const [createOpen, setCreateOpen] = useState(false);
+  const [editingPO, setEditingPO] = useState<ApiPurchaseOrder | null>(null);
   const [supplierId, setSupplierId] = useState('');
   const [variantId, setVariantId] = useState('');
   const [orderedQty, setOrderedQty] = useState('10');
   const [unitCost, setUnitCost] = useState('');
+  const [paymentType, setPaymentType] = useState<'CASH' | 'CREDIT'>('CREDIT');
+  const [poPaymentSource, setPoPaymentSource] = useState<'CASH' | 'BANK'>('CASH');
   const [formErr, setFormErr] = useState<string | null>(null);
 
   // Goods Receipt modal state (multi-line)
@@ -99,6 +104,11 @@ export const PurchasesModule: React.FC = () => {
   const [invSubtotal, setInvSubtotal] = useState('');
   const [invTax, setInvTax] = useState('0');
   const [invDueDate, setInvDueDate] = useState('');
+  const [invConfirmPayment, setInvConfirmPayment] = useState(false);
+  const [invPaymentSource, setInvPaymentSource] = useState<'CASH' | 'BANK'>('CASH');
+  const [invPaymentRef, setInvPaymentRef] = useState('');
+  const [invIdempotencyKey, setInvIdempotencyKey] = useState('');
+  const [invSubmitting, setInvSubmitting] = useState(false);
   const [invErr, setInvErr] = useState<string | null>(null);
 
   // Supplier Payment modal state
@@ -106,6 +116,7 @@ export const PurchasesModule: React.FC = () => {
   const [payAmount, setPayAmount] = useState('');
   const [payMethod, setPayMethod] = useState<'CASH' | 'BANK_TRANSFER'>('BANK_TRANSFER');
   const [payReference, setPayReference] = useState('');
+  const [paySubmitting, setPaySubmitting] = useState(false);
   const [payErr, setPayErr] = useState<string | null>(null);
 
   useEffect(() => {
@@ -176,27 +187,79 @@ export const PurchasesModule: React.FC = () => {
     }
   };
 
+  const openCreatePO = () => {
+    setEditingPO(null);
+    setPaymentType('CREDIT');
+    setPoPaymentSource('CASH');
+    setOrderedQty('10');
+    if (suppliers[0]) setSupplierId((prev) => prev || suppliers[0].id);
+    if (products[0]?.variants[0]) {
+      setVariantId((prev) => prev || products[0].variants[0].id);
+      setUnitCost((prev) => prev || String(products[0].purchaseCost));
+    }
+    setFormErr(null);
+    setCreateOpen(true);
+  };
+
+  const openEditPO = (po: ApiPurchaseOrder) => {
+    setEditingPO(po);
+    setSupplierId(po.supplier.id);
+    setPaymentType(po.paymentType ?? 'CREDIT');
+    setPoPaymentSource(po.paymentSource ?? 'CASH');
+    if (po.items.length === 1) {
+      setVariantId(po.items[0].variantId);
+      setOrderedQty(String(po.items[0].orderedQty));
+      setUnitCost(String(Number(po.items[0].unitCost)));
+    }
+    setFormErr(null);
+    setCreateOpen(true);
+  };
+
   const handleCreatePO = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormErr(null);
     try {
-      await apiRequest('/v1/purchases', {
-        method: 'POST',
-        body: JSON.stringify({
+      if (editingPO) {
+        const body: Record<string, unknown> = {
           supplierId,
-          items: [
+          paymentType,
+          ...(paymentType === 'CASH' ? { paymentSource: poPaymentSource } : {}),
+        };
+        if (editingPO.items.length <= 1) {
+          body.items = [
             {
               variantId,
               orderedQty: Number(orderedQty),
               unitCost: Number(unitCost),
             },
-          ],
-        }),
-      });
+          ];
+        }
+        await apiRequest(`/v1/purchases/${editingPO.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify(body),
+        });
+      } else {
+        await apiRequest('/v1/purchases', {
+          method: 'POST',
+          body: JSON.stringify({
+            supplierId,
+            paymentType,
+            ...(paymentType === 'CASH' ? { paymentSource: poPaymentSource } : {}),
+            items: [
+              {
+                variantId,
+                orderedQty: Number(orderedQty),
+                unitCost: Number(unitCost),
+              },
+            ],
+          }),
+        });
+      }
       setCreateOpen(false);
+      setEditingPO(null);
       await loadData();
     } catch (err) {
-      setFormErr(err instanceof ApiError ? err.message : 'Failed to create purchase order');
+      setFormErr(err instanceof ApiError ? err.message : 'Failed to save purchase order');
     }
   };
 
@@ -262,18 +325,39 @@ export const PurchasesModule: React.FC = () => {
   };
 
   const openInvoiceModal = (po: ApiPurchaseOrder) => {
+    const isCash = (po.paymentType ?? 'CREDIT') === 'CASH';
     setInvoicePO(po);
     setInvNumber(`SINV-${po.poNumber.replace(/^PO-/, '')}`);
     setInvSubtotal(String(Number(po.totalCost)));
     setInvTax('0');
     setInvDueDate('');
+    setInvConfirmPayment(isCash);
+    setInvPaymentSource(po.paymentSource ?? 'CASH');
+    setInvPaymentRef('');
+    setInvIdempotencyKey(
+      typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `pinv-${po.id}-${Date.now()}`
+    );
     setInvErr(null);
   };
 
   const handleCreateInvoice = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!invoicePO) return;
+    if (!invoicePO || invSubmitting) return;
     setInvErr(null);
+
+    const isCashPo = (invoicePO.paymentType ?? 'CREDIT') === 'CASH';
+    if (isCashPo && !invConfirmPayment) {
+      setInvErr(
+        lang === 'ar'
+          ? 'يجب تأكيد السداد عند تسجيل فاتورة لأمر شراء نقدي'
+          : 'Payment confirmation is required when registering an invoice for a CASH purchase order'
+      );
+      return;
+    }
+
+    setInvSubmitting(true);
     try {
       await apiRequest('/v1/purchase-invoices', {
         method: 'POST',
@@ -284,27 +368,42 @@ export const PurchasesModule: React.FC = () => {
           subtotal: Number(invSubtotal),
           taxTotal: Number(invTax) || 0,
           dueDate: invDueDate || undefined,
+          confirmPayment: invConfirmPayment,
+          ...(invConfirmPayment
+            ? {
+                paymentSource: invPaymentSource,
+                paymentReference: invPaymentRef.trim() || undefined,
+                idempotencyKey: invIdempotencyKey || undefined,
+              }
+            : {}),
         }),
       });
       setInvoicePO(null);
       pushNotification({
-        title: 'Supplier Invoice Registered',
-        titleAr: 'تم تسجيل فاتورة المورد',
-        message: `${invNumber} added to supplier payables`,
-        messageAr: `تمت إضافة الفاتورة ${invNumber} إلى التزامات الموردين`,
+        title: invConfirmPayment ? 'Cash Invoice Registered & Paid' : 'Supplier Invoice Registered',
+        titleAr: invConfirmPayment ? 'تم تسجيل الفاتورة وسدادها' : 'تم تسجيل فاتورة المورد',
+        message: invConfirmPayment
+          ? `${invNumber} paid via ${invPaymentSource === 'CASH' ? 'Cash Treasury' : 'Bank'}`
+          : `${invNumber} added to supplier payables`,
+        messageAr: invConfirmPayment
+          ? `تم تسجيل الفاتورة ${invNumber} وخصم المبلغ من ${invPaymentSource === 'CASH' ? 'الخزينة النقدية' : 'البنك'}`
+          : `تمت إضافة الفاتورة ${invNumber} إلى التزامات الموردين`,
         type: 'success',
       });
       setTab('invoices');
       await loadData();
     } catch (err) {
       setInvErr(err instanceof ApiError ? err.message : 'Failed to register supplier invoice');
+    } finally {
+      setInvSubmitting(false);
     }
   };
 
   const handlePaySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!payInvoice) return;
+    if (!payInvoice || paySubmitting) return;
     setPayErr(null);
+    setPaySubmitting(true);
     try {
       const idempotencyKey =
         typeof crypto !== 'undefined' && crypto.randomUUID
@@ -334,6 +433,8 @@ export const PurchasesModule: React.FC = () => {
       await loadData();
     } catch (err) {
       setPayErr(err instanceof ApiError ? err.message : 'Payment failed');
+    } finally {
+      setPaySubmitting(false);
     }
   };
 
@@ -348,11 +449,25 @@ export const PurchasesModule: React.FC = () => {
     {
       key: 'poNumber',
       header: t.purchases.poNumber,
-      render: (r) => (
-        <span className="cell-nowrap tabular-nums" style={{ fontWeight: 600, color: 'var(--gold-primary)' }}>
-          {r.poNumber}
-        </span>
-      ),
+      render: (r) => {
+        const pType = r.paymentType ?? 'CREDIT';
+        return (
+          <div className="cell-nowrap">
+            <div className="tabular-nums" style={{ fontWeight: 600, color: 'var(--gold-primary)' }}>
+              {r.poNumber}
+            </div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+              {pType === 'CASH'
+                ? lang === 'ar'
+                  ? `نقدي (${r.paymentSource === 'BANK' ? 'بنك' : 'خزينة'})`
+                  : `Cash (${r.paymentSource === 'BANK' ? 'Bank' : 'Treasury'})`
+                : lang === 'ar'
+                ? 'آجل (على الحساب)'
+                : 'Credit'}
+            </div>
+          </div>
+        );
+      },
     },
     {
       key: 'supplier',
@@ -388,9 +503,14 @@ export const PurchasesModule: React.FC = () => {
       render: (r) => (
         <div className="table-actions">
           {r.status === 'DRAFT' && hasPermission('purchases.create') && (
-            <Button variant="glass" size="sm" icon={<Send size={13} />} onClick={() => handleAction(r.id, 'submit', 'Submitted', 'تم الإرسال')}>
-              {lang === 'ar' ? 'إرسال' : 'Submit'}
-            </Button>
+            <>
+              <Button variant="glass" size="sm" icon={<Pencil size={13} />} onClick={() => openEditPO(r)}>
+                {t.common.edit}
+              </Button>
+              <Button variant="glass" size="sm" icon={<Send size={13} />} onClick={() => handleAction(r.id, 'submit', 'Submitted', 'تم الإرسال')}>
+                {lang === 'ar' ? 'إرسال' : 'Submit'}
+              </Button>
+            </>
           )}
           {(r.status === 'DRAFT' || r.status === 'PENDING_APPROVAL') && hasPermission('purchases.approve') && (
             <Button variant="primary" size="sm" icon={<CheckCircle2 size={13} />} onClick={() => handleAction(r.id, 'approve', 'Approved', 'تم الاعتماد')}>
@@ -547,7 +667,7 @@ export const PurchasesModule: React.FC = () => {
               {lang === 'ar' ? `فواتير الموردين (${invoices.length})` : `Supplier Invoices (${invoices.length})`}
             </Button>
             {hasPermission('purchases.create') && (
-              <Button variant="primary" icon={<Plus size={16} />} onClick={() => setCreateOpen(true)}>
+              <Button variant="primary" icon={<Plus size={16} />} onClick={openCreatePO}>
                 {t.purchases.newPO}
               </Button>
             )}
@@ -592,7 +712,18 @@ export const PurchasesModule: React.FC = () => {
         />
       )}
 
-      <Modal open={createOpen} onClose={() => setCreateOpen(false)} title={t.purchases.newPO}>
+      <Modal
+        open={createOpen}
+        onClose={() => {
+          setCreateOpen(false);
+          setEditingPO(null);
+        }}
+        title={
+          editingPO
+            ? `${t.common.edit} — ${editingPO.poNumber}`
+            : t.purchases.newPO
+        }
+      >
         <form onSubmit={handleCreatePO} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           {formErr && <div className="field-error">{formErr}</div>}
           <Select
@@ -604,18 +735,53 @@ export const PurchasesModule: React.FC = () => {
               label: lang === 'ar' ? s.nameAr : s.name,
             }))}
           />
-          <Select
-            label={t.products.name}
-            value={variantId}
-            onChange={(e) => handleVariantChange(e.target.value)}
-            options={allVariants.map((v) => ({ value: v.id, label: v.label }))}
-          />
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <Input label={t.purchases.itemsCount} type="number" min={1} value={orderedQty} onChange={(e) => setOrderedQty(e.target.value)} />
-            <Input label={t.products.cost} type="number" min={0} step="0.01" value={unitCost} onChange={(e) => setUnitCost(e.target.value)} />
+          <div style={{ display: 'grid', gridTemplateColumns: paymentType === 'CASH' ? '1fr 1fr' : '1fr', gap: 12 }}>
+            <Select
+              label={lang === 'ar' ? 'نوع الشراء (السداد)' : 'Purchase Payment Type'}
+              value={paymentType}
+              onChange={(e) => setPaymentType(e.target.value as 'CASH' | 'CREDIT')}
+              options={[
+                { value: 'CREDIT', label: lang === 'ar' ? 'آجل (على حساب المورد)' : 'Credit (Supplier Payable)' },
+                { value: 'CASH', label: lang === 'ar' ? 'نقدي (دفع فوري)' : 'Cash (Immediate Payment)' },
+              ]}
+            />
+            {paymentType === 'CASH' && (
+              <Select
+                label={lang === 'ar' ? 'مصدر الدفع' : 'Payment Source'}
+                value={poPaymentSource}
+                onChange={(e) => setPoPaymentSource(e.target.value as 'CASH' | 'BANK')}
+                options={[
+                  { value: 'CASH', label: lang === 'ar' ? 'الخزينة النقدية' : 'Cash Treasury' },
+                  { value: 'BANK', label: lang === 'ar' ? 'الحساب البنكي' : 'Bank Account' },
+                ]}
+              />
+            )}
           </div>
+          {(!editingPO || editingPO.items.length <= 1) && (
+            <>
+              <Select
+                label={t.products.name}
+                value={variantId}
+                onChange={(e) => handleVariantChange(e.target.value)}
+                options={allVariants.map((v) => ({ value: v.id, label: v.label }))}
+              />
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                <Input label={t.purchases.itemsCount} type="number" min={1} value={orderedQty} onChange={(e) => setOrderedQty(e.target.value)} />
+                <Input label={t.products.cost} type="number" min={0} step="0.01" value={unitCost} onChange={(e) => setUnitCost(e.target.value)} />
+              </div>
+            </>
+          )}
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-            <Button type="button" variant="glass" onClick={() => setCreateOpen(false)}>{t.common.cancel}</Button>
+            <Button
+              type="button"
+              variant="glass"
+              onClick={() => {
+                setCreateOpen(false);
+                setEditingPO(null);
+              }}
+            >
+              {t.common.cancel}
+            </Button>
             <Button type="submit" variant="primary">{t.common.save}</Button>
           </div>
         </form>
@@ -727,9 +893,44 @@ export const PurchasesModule: React.FC = () => {
             value={invDueDate}
             onChange={(e) => setInvDueDate(e.target.value)}
           />
+          {invoicePO && (invoicePO.paymentType ?? 'CREDIT') === 'CASH' && (
+            <div
+              className="recessed-glass"
+              style={{ padding: 12, borderRadius: 10, display: 'flex', flexDirection: 'column', gap: 10 }}
+            >
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 600 }}>
+                <input
+                  type="checkbox"
+                  checked={invConfirmPayment}
+                  onChange={(e) => setInvConfirmPayment(e.target.checked)}
+                />
+                {lang === 'ar'
+                  ? 'تأكيد سداد الفاتورة النقدية الآن (إلزامي لأمر الشراء النقدي)'
+                  : 'Confirm cash payment now (required for CASH PO)'}
+              </label>
+              {invConfirmPayment && (
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                  <Select
+                    label={lang === 'ar' ? 'مصدر الدفع' : 'Payment Source'}
+                    value={invPaymentSource}
+                    onChange={(e) => setInvPaymentSource(e.target.value as 'CASH' | 'BANK')}
+                    options={[
+                      { value: 'CASH', label: lang === 'ar' ? 'الخزينة النقدية' : 'Cash Treasury' },
+                      { value: 'BANK', label: lang === 'ar' ? 'الحساب البنكي' : 'Bank Account' },
+                    ]}
+                  />
+                  <Input
+                    label={lang === 'ar' ? 'مرجع السداد (اختياري)' : 'Payment Ref (Optional)'}
+                    value={invPaymentRef}
+                    onChange={(e) => setInvPaymentRef(e.target.value)}
+                  />
+                </div>
+              )}
+            </div>
+          )}
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
             <Button type="button" variant="glass" onClick={() => setInvoicePO(null)}>{t.common.cancel}</Button>
-            <Button type="submit" variant="primary">{t.common.save}</Button>
+            <Button type="submit" variant="primary" disabled={invSubmitting}>{t.common.save}</Button>
           </div>
         </form>
       </Modal>
@@ -770,7 +971,9 @@ export const PurchasesModule: React.FC = () => {
           />
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
             <Button type="button" variant="glass" onClick={() => setPayInvoice(null)}>{t.common.cancel}</Button>
-            <Button type="submit" variant="primary">{lang === 'ar' ? 'تأكيد السداد' : 'Confirm Payment'}</Button>
+            <Button type="submit" variant="primary" disabled={paySubmitting}>
+              {lang === 'ar' ? 'تأكيد السداد' : 'Confirm Payment'}
+            </Button>
           </div>
         </form>
       </Modal>

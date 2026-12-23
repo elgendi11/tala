@@ -177,6 +177,12 @@ function createFinanceInMemoryPrisma() {
           s.expenseCategories.push(row);
           return row;
         },
+        update: async ({ where, data }: any) => {
+          const idx = s.expenseCategories.findIndex((c: any) => c.id === where.id);
+          if (idx === -1) throw new Error('Not found');
+          s.expenseCategories[idx] = { ...s.expenseCategories[idx], ...data };
+          return s.expenseCategories[idx];
+        },
       },
       expense: {
         findMany: async ({ where, skip = 0, take = 50 }: any) =>
@@ -266,6 +272,12 @@ function createFinanceInMemoryPrisma() {
           const row = { id: crypto.randomUUID(), isActive: true, ...data };
           s.revenueCategories.push(row);
           return row;
+        },
+        update: async ({ where, data }: any) => {
+          const idx = s.revenueCategories.findIndex((c: any) => c.id === where.id);
+          if (idx === -1) throw new Error('Not found');
+          s.revenueCategories[idx] = { ...s.revenueCategories[idx], ...data };
+          return s.revenueCategories[idx];
         },
       },
       revenueEntry: {
@@ -539,6 +551,243 @@ describe('Phase G: Expenses, Revenue & Financial Management (Unit & HTTP Mock Su
       .expect(200);
     expect(csv.headers['content-type']).toContain('text/csv');
     expect(csv.text).toContain('Operating Result');
+  });
+
+  it('TALA-INC-001: creates, edits, lists, and uses Other Income categories while preserving existing entries and permissions', async () => {
+    // 1. Unauthenticated request rejected -> 401
+    await request(app.getHttpServer())
+      .post('/api/v1/revenue-categories')
+      .send({ name: 'Consulting', nameAr: 'استشارات' })
+      .expect(401);
+
+    // 2. Create a new Other Income category (staff with revenue.create)
+    const createdCat = await request(app.getHttpServer())
+      .post('/api/v1/revenue-categories')
+      .set('Authorization', `Bearer ${staffToken}`)
+      .send({ name: 'VIP Alterations', nameAr: 'تعديلات كبار العملاء' })
+      .expect(201);
+    expect(createdCat.body.id).toBeDefined();
+    expect(createdCat.body.name).toBe('VIP Alterations');
+    expect(createdCat.body.nameAr).toBe('تعديلات كبار العملاء');
+
+    // 3. Duplicate English or Arabic name rejected (case-insensitive) -> 409
+    await request(app.getHttpServer())
+      .post('/api/v1/revenue-categories')
+      .set('Authorization', `Bearer ${staffToken}`)
+      .send({ name: 'vip alterations', nameAr: 'اسم مختلف' })
+      .expect(409);
+
+    await request(app.getHttpServer())
+      .post('/api/v1/revenue-categories')
+      .set('Authorization', `Bearer ${staffToken}`)
+      .send({ name: 'Different Name', nameAr: 'تعديلات كبار العملاء' })
+      .expect(409);
+
+    // 4. Newly created category appears in GET /api/v1/revenue-categories
+    const listRes = await request(app.getHttpServer())
+      .get('/api/v1/revenue-categories')
+      .set('Authorization', `Bearer ${staffToken}`)
+      .expect(200);
+    expect(listRes.body.some((c: any) => c.id === createdCat.body.id)).toBe(true);
+
+    // 5. Record Other Income selecting the newly created category
+    const revRes = await request(app.getHttpServer())
+      .post('/api/v1/revenues')
+      .set('Authorization', `Bearer ${staffToken}`)
+      .send({
+        revenueCategoryId: createdCat.body.id,
+        payerName: 'Atelier Client',
+        netAmount: 350,
+        taxAmount: 0,
+        channel: 'BANK',
+        paymentMethodCode: 'BANK_TRANSFER',
+      })
+      .expect(201);
+    expect(revRes.body.revenueCategoryId).toBe(createdCat.body.id);
+    expect(revRes.body.category?.name).toBe('VIP Alterations');
+
+    // 6. Edit the existing category name
+    const updatedCat = await request(app.getHttpServer())
+      .patch(`/api/v1/revenue-categories/${createdCat.body.id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ name: 'Bespoke Tailoring', nameAr: 'تفصيل وتعديلات خاصة' })
+      .expect(200);
+    expect(updatedCat.body.name).toBe('Bespoke Tailoring');
+    expect(updatedCat.body.nameAr).toBe('تفصيل وتعديلات خاصة');
+
+    // 7. Existing income records remain unchanged and retain their category assignment
+    const ledger = await request(app.getHttpServer())
+      .get('/api/v1/revenues')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    const savedEntry = ledger.body.items.find((r: any) => r.id === revRes.body.id);
+    expect(savedEntry).toBeDefined();
+    expect(Number(savedEntry.netAmount)).toBe(350);
+    expect(savedEntry.revenueCategoryId).toBe(createdCat.body.id);
+    expect(savedEntry.category?.name).toBe('Bespoke Tailoring');
+    expect(savedEntry.category?.nameAr).toBe('تفصيل وتعديلات خاصة');
+  });
+
+  it('TALA-EXP-001: creates, edits, lists, and uses Expense categories while preserving existing expenses and permissions', async () => {
+    // 1. Unauthenticated request rejected -> 401
+    await request(app.getHttpServer())
+      .post('/api/v1/expense-categories')
+      .send({ name: 'Packaging', nameAr: 'التغليف' })
+      .expect(401);
+
+    // 2. Create a new Expense category (staff with expenses.create)
+    const createdCat = await request(app.getHttpServer())
+      .post('/api/v1/expense-categories')
+      .set('Authorization', `Bearer ${staffToken}`)
+      .send({ name: 'Luxury Packaging', nameAr: 'تغليف فاخر' })
+      .expect(201);
+    expect(createdCat.body.id).toBeDefined();
+    expect(createdCat.body.name).toBe('Luxury Packaging');
+    expect(createdCat.body.nameAr).toBe('تغليف فاخر');
+
+    // 3. Duplicate English or Arabic name rejected (case-insensitive) -> 409
+    await request(app.getHttpServer())
+      .post('/api/v1/expense-categories')
+      .set('Authorization', `Bearer ${staffToken}`)
+      .send({ name: 'luxury packaging', nameAr: 'اسم آخر' })
+      .expect(409);
+
+    await request(app.getHttpServer())
+      .post('/api/v1/expense-categories')
+      .set('Authorization', `Bearer ${staffToken}`)
+      .send({ name: 'Another Expense Cat', nameAr: 'تغليف فاخر' })
+      .expect(409);
+
+    // 4. Newly created category appears in GET /api/v1/expense-categories
+    const listRes = await request(app.getHttpServer())
+      .get('/api/v1/expense-categories')
+      .set('Authorization', `Bearer ${staffToken}`)
+      .expect(200);
+    expect(listRes.body.some((c: any) => c.id === createdCat.body.id)).toBe(true);
+
+    // 5. Record an Expense selecting the newly created category
+    const expRes = await request(app.getHttpServer())
+      .post('/api/v1/expenses')
+      .set('Authorization', `Bearer ${staffToken}`)
+      .send({
+        categoryId: createdCat.body.id,
+        vendor: 'Ribbon & Box Co',
+        amount: 275,
+        notes: 'Gift boxes',
+      })
+      .expect(201);
+    expect(expRes.body.categoryId).toBe(createdCat.body.id);
+    expect(expRes.body.category?.name).toBe('Luxury Packaging');
+
+    // 6. Edit the existing expense category name (requires expenses.edit)
+    const updatedCat = await request(app.getHttpServer())
+      .patch(`/api/v1/expense-categories/${createdCat.body.id}`)
+      .set('Authorization', `Bearer ${staffToken}`)
+      .send({ name: 'Boutique Packaging', nameAr: 'تغليف البوتيك' })
+      .expect(200);
+    expect(updatedCat.body.name).toBe('Boutique Packaging');
+    expect(updatedCat.body.nameAr).toBe('تغليف البوتيك');
+
+    // 7. Existing expense records remain unchanged and retain their category assignment
+    const expensesList = await request(app.getHttpServer())
+      .get('/api/v1/expenses')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    const savedExpense = expensesList.body.items.find((e: any) => e.id === expRes.body.id);
+    expect(savedExpense).toBeDefined();
+    expect(Number(savedExpense.amount)).toBe(275);
+    expect(savedExpense.categoryId).toBe(createdCat.body.id);
+    expect(savedExpense.category?.name).toBe('Boutique Packaging');
+    expect(savedExpense.category?.nameAr).toBe('تغليف البوتيك');
+  });
+
+  it('ACCOUNTING-AUDIT-001: excludes cancelled-after-approval unpaid expenses, prevents OPENING_FLOAT double-counting across shifts, and includes shiftless cash reversals', async () => {
+    const before = await request(app.getHttpServer())
+      .get('/api/v1/financial-reports/summary')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    const baseOpEx = before.body.metrics.operatingExpenses;
+    const baseCash = before.body.metrics.physicalCashBalance;
+
+    // 1. Create, approve, and then cancel an unpaid expense -> must NOT inflate operatingExpenses
+    const exp = await request(app.getHttpServer())
+      .post('/api/v1/expenses')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        categoryId: dbl.catLease,
+        vendor: 'Cancelled Vendor',
+        amount: 500,
+      })
+      .expect(201);
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/expenses/${exp.body.id}/approve`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/expenses/${exp.body.id}/cancel`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+
+    // 2. Simulate opening a second shift on the same register carrying over 600 EGP float
+    //    -> OPENING_FLOAT on subsequent shift must NOT double-count physicalCashBalance
+    const firstShift = dbl.state.cashShifts[0];
+    firstShift.cashRegisterId = 'reg-1';
+    firstShift.status = 'CLOSED';
+    const secondShiftId = '33333333-3333-4333-8333-333333333332';
+    dbl.state.cashShifts.push({
+      id: secondShiftId,
+      storeId: dbl.storeA,
+      cashRegisterId: 'reg-1',
+      status: 'OPEN',
+      openingCash: 600,
+      openedAt: new Date(Date.now() + 60_000),
+    });
+    dbl.state.cashMovements.push({
+      id: 'cm-open-2',
+      cashShiftId: secondShiftId,
+      type: 'OPENING_FLOAT',
+      amount: 600,
+      createdAt: new Date(Date.now() + 60_000),
+    });
+
+    // 3. Simulate a shiftless CASH expense reversal (+120) and manual revenue reversal (-20)
+    //    recorded after a shift was closed (cashMovementId = null) -> net +100 cash
+    dbl.state.financialMovements.push(
+      {
+        id: 'fm-exp-rev-1',
+        storeId: dbl.storeA,
+        channel: 'CASH',
+        direction: 'IN',
+        amount: 120,
+        sourceType: 'EXPENSE_REVERSAL',
+        sourceId: 'rev-1',
+        referenceKey: 'EXPENSE_REV:test-1',
+        cashMovementId: null,
+        occurredAt: new Date(),
+      },
+      {
+        id: 'fm-man-rev-1',
+        storeId: dbl.storeA,
+        channel: 'CASH',
+        direction: 'OUT',
+        amount: 20,
+        sourceType: 'MANUAL_REVENUE_REVERSAL',
+        sourceId: 'rev-2',
+        referenceKey: 'MANUAL_REV_REV:test-2',
+        cashMovementId: null,
+        occurredAt: new Date(),
+      }
+    );
+
+    const after = await request(app.getHttpServer())
+      .get('/api/v1/financial-reports/summary')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+
+    expect(after.body.metrics.operatingExpenses).toBe(baseOpEx);
+    expect(after.body.metrics.physicalCashBalance).toBe(baseCash + 100);
   });
 });
 

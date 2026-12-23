@@ -317,20 +317,36 @@ export class CashShiftsService {
       );
     }
 
-    const closed = await this.prisma.cashShift.update({
-      where: { id: shift.id },
-      data: {
-        status: ShiftStatus.CLOSED,
-        closedById: actor.id,
-        supervisorApprovedById:
-          verifiedSupervisorId ?? (canApproveVariance ? actor.id : null),
-        expectedCash: expected.toNumber(),
-        actualCounted: counted.toNumber(),
-        cashDifference: difference.toNumber(),
-        closeReason: dto.reason?.trim(),
-        closedAt: new Date(),
-      },
-      include: { cashRegister: true, movements: true },
+    const closed = await this.prisma.$transaction(async (tx) => {
+      if (!difference.isZero()) {
+        await tx.cashMovement.create({
+          data: {
+            cashShiftId: shift.id,
+            performedById: actor.id,
+            approvedById: verifiedSupervisorId ?? (canApproveVariance ? actor.id : null),
+            type: difference.gt(0) ? CashMovementType.CASH_IN : CashMovementType.CASH_OUT,
+            amount: difference.abs().toNumber(),
+            reason: `Shift close variance: ${dto.reason!.trim()}`,
+            referenceId: shift.id,
+          },
+        });
+      }
+
+      return tx.cashShift.update({
+        where: { id: shift.id },
+        data: {
+          status: ShiftStatus.CLOSED,
+          closedById: actor.id,
+          supervisorApprovedById:
+            verifiedSupervisorId ?? (canApproveVariance ? actor.id : null),
+          expectedCash: expected.toNumber(),
+          actualCounted: counted.toNumber(),
+          cashDifference: difference.toNumber(),
+          closeReason: dto.reason?.trim(),
+          closedAt: new Date(),
+        },
+        include: { cashRegister: true, movements: true },
+      });
     });
 
     await this.auditService.log({

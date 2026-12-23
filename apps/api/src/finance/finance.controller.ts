@@ -29,7 +29,9 @@ import {
   PayExpenseDto,
   RejectExpenseDto,
   ReverseExpenseDto,
+  UpdateExpenseCategoryDto,
   UpdateExpenseDto,
+  UpdateRevenueCategoryDto,
 } from './dto/finance.dto';
 import { AuthenticatedUser, CurrentUser } from '../auth/decorators/current-user.decorator';
 import { RequirePermissions } from '../auth/decorators/permissions.decorator';
@@ -58,8 +60,24 @@ export class FinanceController {
   @Post('expense-categories')
   @RequirePermissions('expenses.create')
   @ApiOperation({ summary: 'Create expense category or subcategory' })
-  createExpenseCategory(@Body() dto: CreateExpenseCategoryDto) {
-    return this.expensesService.createCategory(dto);
+  createExpenseCategory(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Body() dto: CreateExpenseCategoryDto,
+    @Req() req: Request
+  ) {
+    return this.expensesService.createCategory(dto, actor, req.ip);
+  }
+
+  @Patch('expense-categories/:id')
+  @RequirePermissions('expenses.edit')
+  @ApiOperation({ summary: 'Update expense category name' })
+  updateExpenseCategory(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateExpenseCategoryDto,
+    @Req() req: Request
+  ) {
+    return this.expensesService.updateCategory(id, dto, actor, req.ip);
   }
 
   @Get('expenses')
@@ -204,8 +222,24 @@ export class FinanceController {
   @Post('revenue-categories')
   @RequirePermissions('revenue.create')
   @ApiOperation({ summary: 'Create revenue category' })
-  createRevenueCategory(@Body() dto: CreateRevenueCategoryDto) {
-    return this.revenuesService.createCategory(dto);
+  createRevenueCategory(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Body() dto: CreateRevenueCategoryDto,
+    @Req() req: Request
+  ) {
+    return this.revenuesService.createCategory(dto, actor, req.ip);
+  }
+
+  @Patch('revenue-categories/:id')
+  @RequirePermissions('revenue.create')
+  @ApiOperation({ summary: 'Update revenue category name' })
+  updateRevenueCategory(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateRevenueCategoryDto,
+    @Req() req: Request
+  ) {
+    return this.revenuesService.updateCategory(id, dto, actor, req.ip);
   }
 
   @Get('revenues')

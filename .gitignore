@@ -1,6 +1,9 @@
 node_modules/
 dist/
 apps/*/dist/
+.next/
+apps/*/.next/
+*.tsbuildinfo
 .env
 .env.local
 .env.production

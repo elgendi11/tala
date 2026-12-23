@@ -68,6 +68,16 @@ export class RolesService {
     return { items: permissions };
   }
 
+  private assertPermissionsWithinScope(actor: AuthenticatedUser, permissionCodes: string[]) {
+    if (actor.roles.includes('SUPER_ADMIN')) return;
+    const actorPerms = new Set(actor.permissions.map((c) => c.trim().replace('.', ':')));
+    for (const code of permissionCodes) {
+      if (!actorPerms.has(code.trim().replace('.', ':'))) {
+        throw new ForbiddenException('Cannot grant permissions beyond your own authorized scope');
+      }
+    }
+  }
+
   /** Create a new custom role with selected permissions. */
   async create(actor: AuthenticatedUser, dto: CreateRoleDto, ipAddress?: string) {
     const normalizedCode = dto.code.trim().toUpperCase();
@@ -81,6 +91,7 @@ export class RolesService {
     }
 
     const uniqueCodes = Array.from(new Set(dto.permissionCodes));
+    this.assertPermissionsWithinScope(actor, uniqueCodes);
     const permissions = uniqueCodes.length
       ? await this.prisma.permission.findMany({ where: { code: { in: uniqueCodes } } })
       : [];
@@ -129,10 +140,17 @@ export class RolesService {
     if (existing.code === 'SUPER_ADMIN' && !actor.roles.includes('SUPER_ADMIN')) {
       throw new ForbiddenException('Only SUPER_ADMIN can modify SUPER_ADMIN role');
     }
+    if (existing.code === 'OWNER' && !actor.roles.includes('SUPER_ADMIN') && !actor.roles.includes('OWNER')) {
+      throw new ForbiddenException('Insufficient privileges to modify OWNER role');
+    }
+    if (actor.roles.includes(existing.code) && !actor.roles.includes('SUPER_ADMIN')) {
+      throw new ForbiddenException('Cannot modify permissions of your own role');
+    }
 
     let permissionIds: string[] | undefined;
     if (dto.permissionCodes !== undefined) {
       const uniqueCodes = Array.from(new Set(dto.permissionCodes));
+      this.assertPermissionsWithinScope(actor, uniqueCodes);
       const permissions = uniqueCodes.length
         ? await this.prisma.permission.findMany({ where: { code: { in: uniqueCodes } } })
         : [];

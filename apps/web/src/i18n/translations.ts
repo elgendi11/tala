@@ -15,6 +15,7 @@ export type ModuleId =
   | 'users'
   | 'roles'
   | 'settings'
+  | 'website'
   | 'design-system';
 
 export const translations = {
@@ -47,6 +48,7 @@ export const translations = {
       users: 'Users',
       roles: 'Roles & Permissions',
       settings: 'Settings',
+      website: 'Website Management',
       'design-system': 'Design System',
     },
     common: {
@@ -122,7 +124,9 @@ export const translations = {
       walkIn: 'Walk-in Client',
       paymentMethod: 'Payment Method',
       cash: 'Cash',
-      card: 'Mada / Card',
+      card: 'Cards',
+      instapay: 'InstaPay',
+      eWallet: 'E-Wallets',
       applePay: 'Apple Pay',
       split: 'Split',
       checkout: 'Complete Sale (F4)',
@@ -273,6 +277,7 @@ export const translations = {
       users: 'المستخدمون',
       roles: 'الأدوار والصلاحيات',
       settings: 'الإعدادات',
+      website: 'إدارة الموقع الإلكتروني',
       'design-system': 'نظام التصميم',
     },
     common: {
@@ -348,7 +353,9 @@ export const translations = {
       walkIn: 'عميل مباشر',
       paymentMethod: 'طريقة الدفع',
       cash: 'نقدي',
-      card: 'مدى / بطاقة',
+      card: 'بطاقات',
+      instapay: 'إنستاباي',
+      eWallet: 'محافظ إلكترونية',
       applePay: 'أبل باي',
       split: 'دفع مقسّم',
       checkout: 'إتمام البيع (F4)',

@@ -2,6 +2,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
   IsBoolean,
+  IsDateString,
   IsEmail,
   IsInt,
   IsNotEmpty,
@@ -98,6 +99,11 @@ export class CreateSupplierDto {
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })
   openingBalance?: number = 0;
+
+  @ApiPropertyOptional({ example: '2026-12-01' })
+  @IsOptional()
+  @IsDateString()
+  openingBalanceDate?: string;
 }
 
 export class UpdateSupplierDto {
@@ -154,6 +160,17 @@ export class UpdateSupplierDto {
   @IsInt()
   @Min(0)
   leadTimeDays?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  openingBalance?: number;
+
+  @ApiPropertyOptional({ example: '2026-12-01' })
+  @IsOptional()
+  @IsDateString()
+  openingBalanceDate?: string;
 
   @ApiPropertyOptional()
   @IsOptional()

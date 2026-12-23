@@ -67,7 +67,7 @@ export class SalesReturnsService {
         orderBy: { createdAt: 'desc' },
         include: {
           customer: true,
-          items: { include: { variant: { include: { product: true } } } },
+          items: { include: { variant: { include: { product: true } }, returnItems: true } },
           payments: { include: { paymentMethod: true } },
           returns: { include: { items: true } },
         },

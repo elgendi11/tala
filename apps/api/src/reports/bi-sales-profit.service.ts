@@ -320,9 +320,28 @@ export class BiSalesProfitService {
     const groupBy = query.groupBy ?? 'product';
 
     if (groupBy === 'paymentMethod') {
-      const pmFilter = query.paymentMethodCode
-        ? Prisma.sql`AND pm."code" = ${query.paymentMethodCode.trim().toUpperCase()}`
-        : Prisma.sql``;
+      const { fromDate, toDate } = normalizeDateBounds(query.from, query.to);
+      const payParts: Prisma.Sql[] = [
+        Prisma.sql`si."storeId" = ${_actor.storeId}::uuid`,
+        Prisma.sql`si."status" <> 'CANCELLED'::"InvoiceStatus"`,
+      ];
+      if (fromDate) payParts.push(Prisma.sql`pay."createdAt" >= ${fromDate}`);
+      if (toDate) payParts.push(Prisma.sql`pay."createdAt" <= ${toDate}`);
+      if (query.customerId) payParts.push(Prisma.sql`si."customerId" = ${query.customerId}::uuid`);
+      if (query.userId) payParts.push(Prisma.sql`si."cashierId" = ${query.userId}::uuid`);
+      if (query.paymentMethodCode) {
+        payParts.push(Prisma.sql`pm."code" = ${query.paymentMethodCode.trim().toUpperCase()}`);
+      }
+      if (clauses.hasItemFilter) {
+        payParts.push(
+          Prisma.sql`EXISTS (
+            SELECT 1 FROM "sales_invoice_items" sii_f
+            JOIN "product_variants" pv ON pv."id" = sii_f."variantId"
+            JOIN "products" p ON p."id" = pv."productId"
+            WHERE sii_f."salesInvoiceId" = si."id" AND ${clauses.itemWhere}
+          )`
+        );
+      }
       const rows = await this.prisma.$queryRaw<any[]>(Prisma.sql`
         SELECT
           pm."code" AS "key",
@@ -336,7 +355,7 @@ export class BiSalesProfitService {
         FROM "payments" pay
         JOIN "payment_methods" pm ON pm."id" = pay."paymentMethodId"
         JOIN "sales_invoices" si ON si."id" = pay."salesInvoiceId"
-        WHERE ${clauses.invoiceWhere} ${pmFilter}
+        WHERE ${Prisma.join(payParts, ' AND ')}
         GROUP BY pm."code", pm."name", pm."nameAr"
         ORDER BY "netSales" ${dir}
         LIMIT ${limit} OFFSET ${offset}
@@ -504,7 +523,16 @@ export class BiSalesProfitService {
 
     const expParts: Prisma.Sql[] = [
       Prisma.sql`e."storeId" = ${actor.storeId}::uuid`,
-      Prisma.sql`(e."status" IN ('APPROVED'::"ExpenseStatus", 'PARTIALLY_PAID'::"ExpenseStatus", 'PAID'::"ExpenseStatus") OR e."approvedAt" IS NOT NULL)`,
+      Prisma.sql`(
+        e."status" IN ('APPROVED'::"ExpenseStatus", 'PARTIALLY_PAID'::"ExpenseStatus", 'PAID'::"ExpenseStatus")
+        OR (
+          e."status" = 'CANCELLED'::"ExpenseStatus"
+          AND (
+            e."reversalOfId" IS NOT NULL
+            OR EXISTS (SELECT 1 FROM "expenses" rev WHERE rev."reversalOfId" = e."id")
+          )
+        )
+      )`,
     ];
     if (fromDate) expParts.push(Prisma.sql`e."expenseDate" >= ${fromDate}`);
     if (toDate) expParts.push(Prisma.sql`e."expenseDate" <= ${toDate}`);

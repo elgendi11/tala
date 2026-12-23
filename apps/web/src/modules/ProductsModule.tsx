@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { Plus, Archive, Pencil, Upload } from 'lucide-react';
+import { Plus, Archive, Pencil, Upload, FolderTree } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { PageHeader } from '../components/ui/PageHeader';
@@ -17,12 +17,14 @@ import {
   resolveProductImage,
 } from '../utils/productMedia';
 import { formatGenderLabel } from '../utils/i18nFormatters';
+import { CategoryManager } from './products/CategoryManager';
 
 interface ApiCategory {
   id: string;
   code: string;
   name: string;
   nameAr: string;
+  isActive: boolean;
 }
 
 interface ApiProductVariant {
@@ -81,6 +83,8 @@ export const ProductsModule: React.FC = () => {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<ApiProduct | null>(null);
   const [archiveTarget, setArchiveTarget] = useState<ApiProduct | null>(null);
+  const [categoryManagerOpen, setCategoryManagerOpen] = useState(false);
+  const [categoryManagerCreate, setCategoryManagerCreate] = useState(false);
 
   const [name, setName] = useState('');
   const [nameAr, setNameAr] = useState('');
@@ -112,7 +116,10 @@ export const ProductsModule: React.FC = () => {
       ]);
       setProducts(prodRes.items);
       setCategories(catRes);
-      if (!catId && catRes.length > 0) setCatId(catRes[0].id);
+      if (!catId) {
+        const firstActive = catRes.find((c) => c.isActive);
+        if (firstActive) setCatId(firstActive.id);
+      }
     } catch (err) {
       setApiError(err instanceof ApiError ? err.message : 'Failed to load products catalog');
     } finally {
@@ -131,6 +138,10 @@ export const ProductsModule: React.FC = () => {
     setSku('');
     setBarcode('');
     setGender('UNISEX');
+    // New products can only use active categories: replace a stale/inactive preselection.
+    if (!categories.some((c) => c.id === catId && c.isActive)) {
+      setCatId(categories.find((c) => c.isActive)?.id ?? '');
+    }
     setCost('');
     setPrice('');
     setMinPrice('');
@@ -410,11 +421,37 @@ export const ProductsModule: React.FC = () => {
         title={t.products.title}
         subtitle={t.products.subtitle}
         actions={
-          hasPermission('products:create') && (
-            <Button variant="primary" size="md" icon={<Plus size={16} />} onClick={openCreate}>
-              {t.products.addProduct}
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+            <Button
+              variant="glass"
+              size="md"
+              icon={<FolderTree size={16} />}
+              onClick={() => {
+                setCategoryManagerCreate(false);
+                setCategoryManagerOpen(true);
+              }}
+            >
+              {lang === 'ar' ? 'إدارة الفئات' : 'Categories'}
             </Button>
-          )
+            {hasPermission('products:create') && (
+              <Button
+                variant="gold-glass"
+                size="md"
+                icon={<Plus size={16} />}
+                onClick={() => {
+                  setCategoryManagerCreate(true);
+                  setCategoryManagerOpen(true);
+                }}
+              >
+                {lang === 'ar' ? 'إضافة فئة' : 'Add Category'}
+              </Button>
+            )}
+            {hasPermission('products:create') && (
+              <Button variant="primary" size="md" icon={<Plus size={16} />} onClick={openCreate}>
+                {t.products.addProduct}
+              </Button>
+            )}
+          </div>
         }
       />
 
@@ -475,10 +512,13 @@ export const ProductsModule: React.FC = () => {
               label={t.products.category}
               value={catId}
               onChange={(e) => setCatId(e.target.value)}
-              options={categories.map((c) => ({
-                value: c.id,
-                label: lang === 'ar' ? c.nameAr : c.name,
-              }))}
+              options={categories
+                // Deactivated categories are hidden for new products; an edited product keeps its current one.
+                .filter((c) => c.isActive || c.id === catId)
+                .map((c) => ({
+                  value: c.id,
+                  label: (lang === 'ar' ? c.nameAr : c.name) + (c.isActive ? '' : lang === 'ar' ? ' (معطّلة)' : ' (inactive)'),
+                }))}
             />
             <Select
               label={lang === 'ar' ? 'الفئة المناسبة' : 'Gender'}
@@ -628,6 +668,13 @@ export const ProductsModule: React.FC = () => {
         onConfirm={handleArchive}
         title={lang === 'ar' ? 'أرشفة المنتج' : 'Archive Product'}
         message={`${lang === 'ar' ? 'أرشفة' : 'Archive'} ${archiveTarget ? (lang === 'ar' ? archiveTarget.nameAr : archiveTarget.name) : ''}?`}
+      />
+
+      <CategoryManager
+        open={categoryManagerOpen}
+        startInCreate={categoryManagerCreate}
+        onClose={() => setCategoryManagerOpen(false)}
+        onChanged={loadCatalog}
       />
     </div>
   );

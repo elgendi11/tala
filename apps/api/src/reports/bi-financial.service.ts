@@ -41,9 +41,30 @@ export class BiFinancialService {
       cmParts.push(Prisma.sql`cm."reason" ILIKE ${'%' + query.search.trim() + '%'}`);
     }
 
+    const fmCashParts: Prisma.Sql[] = [
+      Prisma.sql`fm."storeId" = ${actor.storeId}::uuid`,
+      Prisma.sql`fm."channel" = 'CASH'::"FinancialChannel"`,
+      Prisma.sql`fm."cashMovementId" IS NULL`,
+    ];
+    if (fromDate) fmCashParts.push(Prisma.sql`fm."occurredAt" >= ${fromDate}`);
+    if (toDate) fmCashParts.push(Prisma.sql`fm."occurredAt" <= ${toDate}`);
+    if (query.userId) fmCashParts.push(Prisma.sql`fm."performedById" = ${query.userId}::uuid`);
+    if (query.search?.trim()) {
+      fmCashParts.push(Prisma.sql`fm."notes" ILIKE ${'%' + query.search.trim() + '%'}`);
+    }
+
     const expParts: Prisma.Sql[] = [
       Prisma.sql`e."storeId" = ${actor.storeId}::uuid`,
-      Prisma.sql`(e."status" IN ('APPROVED'::"ExpenseStatus", 'PARTIALLY_PAID'::"ExpenseStatus", 'PAID'::"ExpenseStatus") OR e."approvedAt" IS NOT NULL)`,
+      Prisma.sql`(
+        e."status" IN ('APPROVED'::"ExpenseStatus", 'PARTIALLY_PAID'::"ExpenseStatus", 'PAID'::"ExpenseStatus")
+        OR (
+          e."status" = 'CANCELLED'::"ExpenseStatus"
+          AND (
+            e."reversalOfId" IS NOT NULL
+            OR EXISTS (SELECT 1 FROM "expenses" rev WHERE rev."reversalOfId" = e."id")
+          )
+        )
+      )`,
     ];
     if (fromDate) expParts.push(Prisma.sql`e."expenseDate" >= ${fromDate}`);
     if (toDate) expParts.push(Prisma.sql`e."expenseDate" <= ${toDate}`);
@@ -74,35 +95,69 @@ export class BiFinancialService {
     ] = await Promise.all([
       this.phaseGFinanceReports.getCashAndBankBalances(actor),
       this.prisma.$queryRaw<any[]>(Prisma.sql`
+        WITH all_cash AS (
+          SELECT
+            cm."createdAt" AS "ts",
+            cm."type"::text AS "type",
+            cm."amount" AS "amount"
+          FROM "cash_movements" cm
+          JOIN "cash_shifts" cs ON cs."id" = cm."cashShiftId"
+          WHERE ${Prisma.join(cmParts, ' AND ')}
+          UNION ALL
+          SELECT
+            fm."occurredAt" AS "ts",
+            CASE WHEN fm."direction" = 'IN'::"MovementDirection" THEN 'CASH_IN' ELSE 'CASH_OUT' END AS "type",
+            fm."amount" AS "amount"
+          FROM "financial_movements" fm
+          WHERE ${Prisma.join(fmCashParts, ' AND ')}
+        )
         SELECT
-          DATE_TRUNC('day', cm."createdAt" AT TIME ZONE 'UTC') AS "dayDate",
-          COALESCE(SUM(CASE WHEN cm."type" = 'OPENING_FLOAT'::"CashMovementType" THEN cm."amount" ELSE 0 END), 0)::numeric(14,2) AS "openingFloats",
-          COALESCE(SUM(CASE WHEN cm."type" = 'CASH_SALE'::"CashMovementType" THEN cm."amount" ELSE 0 END), 0)::numeric(14,2) AS "cashSales",
-          COALESCE(SUM(CASE WHEN cm."type" = 'CASH_IN'::"CashMovementType" THEN cm."amount" ELSE 0 END), 0)::numeric(14,2) AS "cashIn",
-          COALESCE(SUM(CASE WHEN cm."type" = 'CASH_REFUND'::"CashMovementType" THEN cm."amount" ELSE 0 END), 0)::numeric(14,2) AS "cashRefunds",
-          COALESCE(SUM(CASE WHEN cm."type" = 'CASH_OUT'::"CashMovementType" THEN cm."amount" ELSE 0 END), 0)::numeric(14,2) AS "cashOut"
-        FROM "cash_movements" cm
-        JOIN "cash_shifts" cs ON cs."id" = cm."cashShiftId"
-        WHERE ${Prisma.join(cmParts, ' AND ')}
+          DATE_TRUNC('day', ac."ts" AT TIME ZONE 'UTC') AS "dayDate",
+          COALESCE(SUM(CASE WHEN ac."type" = 'OPENING_FLOAT' THEN ac."amount" ELSE 0 END), 0)::numeric(14,2) AS "openingFloats",
+          COALESCE(SUM(CASE WHEN ac."type" = 'CASH_SALE' THEN ac."amount" ELSE 0 END), 0)::numeric(14,2) AS "cashSales",
+          COALESCE(SUM(CASE WHEN ac."type" = 'CASH_IN' THEN ac."amount" ELSE 0 END), 0)::numeric(14,2) AS "cashIn",
+          COALESCE(SUM(CASE WHEN ac."type" = 'CASH_REFUND' THEN ac."amount" ELSE 0 END), 0)::numeric(14,2) AS "cashRefunds",
+          COALESCE(SUM(CASE WHEN ac."type" = 'CASH_OUT' THEN ac."amount" ELSE 0 END), 0)::numeric(14,2) AS "cashOut"
+        FROM all_cash ac
         GROUP BY 1
         ORDER BY 1 DESC
         LIMIT 60
       `),
       this.prisma.$queryRaw<any[]>(Prisma.sql`
+        WITH all_cash_rows AS (
+          SELECT
+            cm."id"::text AS "id",
+            cm."createdAt" AS "createdAt",
+            cm."type"::text AS "type",
+            cm."amount"::numeric(14,2) AS "amount",
+            cm."reason" AS "reason",
+            cm."performedById" AS "performedById"
+          FROM "cash_movements" cm
+          JOIN "cash_shifts" cs ON cs."id" = cm."cashShiftId"
+          WHERE ${Prisma.join(cmParts, ' AND ')}
+          UNION ALL
+          SELECT
+            fm."id"::text AS "id",
+            fm."occurredAt" AS "createdAt",
+            CASE WHEN fm."direction" = 'IN'::"MovementDirection" THEN 'CASH_IN' ELSE 'CASH_OUT' END AS "type",
+            fm."amount"::numeric(14,2) AS "amount",
+            fm."notes" AS "reason",
+            fm."performedById" AS "performedById"
+          FROM "financial_movements" fm
+          WHERE ${Prisma.join(fmCashParts, ' AND ')}
+        )
         SELECT
-          cm."id"::text AS "id",
-          cm."createdAt",
-          cm."type"::text AS "type",
-          cm."amount"::numeric(14,2) AS "amount",
-          cm."reason",
+          acr."id",
+          acr."createdAt",
+          acr."type",
+          acr."amount",
+          acr."reason",
           u."fullName" AS "performedBy",
           u."fullNameAr" AS "performedByAr",
           COUNT(*) OVER()::int AS "totalRows"
-        FROM "cash_movements" cm
-        JOIN "cash_shifts" cs ON cs."id" = cm."cashShiftId"
-        LEFT JOIN "users" u ON u."id" = cm."performedById"
-        WHERE ${Prisma.join(cmParts, ' AND ')}
-        ORDER BY cm."createdAt" DESC
+        FROM all_cash_rows acr
+        LEFT JOIN "users" u ON u."id" = acr."performedById"
+        ORDER BY acr."createdAt" DESC
         LIMIT ${limit} OFFSET ${offset}
       `),
       this.prisma.$queryRaw<any[]>(Prisma.sql`
@@ -194,7 +249,16 @@ export class BiFinancialService {
             COALESCE(SUM(e."amount"), 0)::numeric(14,2) AS "opEx"
           FROM "expenses" e
           WHERE e."storeId" = ${actor.storeId}::uuid
-            AND (e."status" IN ('APPROVED'::"ExpenseStatus", 'PARTIALLY_PAID'::"ExpenseStatus", 'PAID'::"ExpenseStatus") OR e."approvedAt" IS NOT NULL)
+            AND (
+              e."status" IN ('APPROVED'::"ExpenseStatus", 'PARTIALLY_PAID'::"ExpenseStatus", 'PAID'::"ExpenseStatus")
+              OR (
+                e."status" = 'CANCELLED'::"ExpenseStatus"
+                AND (
+                  e."reversalOfId" IS NOT NULL
+                  OR EXISTS (SELECT 1 FROM "expenses" rev WHERE rev."reversalOfId" = e."id")
+                )
+              )
+            )
             ${fromDate ? Prisma.sql`AND e."expenseDate" >= ${fromDate}` : Prisma.sql``}
             ${toDate ? Prisma.sql`AND e."expenseDate" <= ${toDate}` : Prisma.sql``}
           GROUP BY 1
@@ -246,13 +310,14 @@ export class BiFinancialService {
           COALESCE(i."invoiced", 0)::numeric(14,2) AS "invoiced",
           COALESCE(p."paid", 0)::numeric(14,2) AS "paid",
           COALESCE(r."returned", 0)::numeric(14,2) AS "returned",
-          (COALESCE(i."invoiced", 0) - COALESCE(p."paid", 0) - COALESCE(r."returned", 0))::numeric(14,2) AS "storeBalance",
+          (COALESCE(sup."openingBalance", 0) + COALESCE(i."invoiced", 0) - COALESCE(p."paid", 0) - COALESCE(r."returned", 0))::numeric(14,2) AS "storeBalance",
           sup."balance"::numeric(14,2) AS "directoryBalance"
         FROM "suppliers" sup
         LEFT JOIN inv i ON i."supplierId" = sup."id"
         LEFT JOIN pay p ON p."supplierId" = sup."id"
         LEFT JOIN ret r ON r."supplierId" = sup."id"
-        WHERE (i."supplierId" IS NOT NULL OR p."supplierId" IS NOT NULL OR r."supplierId" IS NOT NULL)
+        WHERE sup."isArchived" = false
+          AND (COALESCE(sup."openingBalance", 0) <> 0 OR i."supplierId" IS NOT NULL OR p."supplierId" IS NOT NULL OR r."supplierId" IS NOT NULL)
         ORDER BY "storeBalance" DESC
       `),
       this.prisma.$queryRaw<any[]>(Prisma.sql`

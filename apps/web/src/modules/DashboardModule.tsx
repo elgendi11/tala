@@ -12,6 +12,7 @@ import {
   Sparkles,
   RefreshCw,
   Building2,
+  MapPin,
   ArrowRight,
   ArrowLeft,
   AlertCircle,
@@ -30,6 +31,11 @@ import { GoldBarSeries } from './reports/BiVisuals';
 import { ActionCenterPanel, ExecKpiCard } from './dashboard/DashboardComponents';
 import { DashboardControlCenterResponse } from './dashboard/dashboardTypes';
 import { formatStatusLabel } from '../utils/i18nFormatters';
+import {
+  DeviceLocationInfo,
+  getCachedDeviceLocation,
+  syncDeviceLocation,
+} from '../utils/deviceLocation';
 
 type CompareMode = 'previous_period' | 'previous_week' | 'none';
 type Granularity = 'daily' | 'weekly' | 'monthly';
@@ -54,6 +60,31 @@ export const DashboardModule: React.FC = () => {
   const [data, setData] = useState<DashboardControlCenterResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [apiError, setApiError] = useState<string | null>(null);
+  const [deviceLoc, setDeviceLoc] = useState<DeviceLocationInfo | null>(() =>
+    getCachedDeviceLocation()
+  );
+  const [syncingLoc, setSyncingLoc] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    syncDeviceLocation(false).then((loc) => {
+      if (active && loc) setDeviceLoc(loc);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleSyncLocation = async () => {
+    if (syncingLoc) return;
+    setSyncingLoc(true);
+    try {
+      const loc = await syncDeviceLocation(true);
+      if (loc) setDeviceLoc(loc);
+    } finally {
+      setSyncingLoc(false);
+    }
+  };
 
   const loadControlCenter = useCallback(async () => {
     setLoading(true);
@@ -176,12 +207,40 @@ export const DashboardModule: React.FC = () => {
         actions={
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             {data?.store && (
-              <Badge tone="gold" dot={false}>
-                <Building2 size={12} />
-                <span>
-                  {data.store.code} • {lang === 'ar' ? data.store.nameAr : data.store.name}
-                </span>
-              </Badge>
+              <button
+                type="button"
+                onClick={handleSyncLocation}
+                title={
+                  lang === 'ar'
+                    ? 'اضغط لمزامنة موقع الجهاز الحالي'
+                    : 'Click to sync current device location'
+                }
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  padding: 0,
+                  cursor: 'pointer',
+                }}
+              >
+                <Badge tone="gold" dot={false}>
+                  {deviceLoc ? <MapPin size={12} /> : <Building2 size={12} />}
+                  <span>
+                    {syncingLoc
+                      ? lang === 'ar'
+                        ? 'جاري مزامنة الموقع...'
+                        : 'Syncing location...'
+                      : deviceLoc
+                      ? `${data.store.code} • ${
+                          lang === 'ar' ? deviceLoc.labelAr : deviceLoc.labelEn
+                        }`
+                      : `${data.store.code} • ${
+                          lang === 'ar'
+                            ? data.store.address || data.store.nameAr
+                            : data.store.address || data.store.name
+                        }`}
+                  </span>
+                </Badge>
+              </button>
             )}
             <Button
               variant="glass"

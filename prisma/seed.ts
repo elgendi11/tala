@@ -32,6 +32,15 @@ const EXTRA_PERMISSIONS: { module: string; action: PermissionAction; code: strin
   { module: 'invoices', action: PermissionAction.view, code: 'invoices:view' },
   { module: 'expenses_submit', action: PermissionAction.create, code: 'expenses:submit' },
   { module: 'expenses_pay', action: PermissionAction.manage, code: 'expenses:pay' },
+  { module: 'website', action: PermissionAction.view, code: 'website:view' },
+  { module: 'website', action: PermissionAction.edit, code: 'website:edit' },
+  { module: 'website', action: PermissionAction.approve, code: 'website:publish' },
+  { module: 'website_banners', action: PermissionAction.manage, code: 'website:banners' },
+  { module: 'website_stories', action: PermissionAction.manage, code: 'website:stories' },
+  { module: 'website_categories', action: PermissionAction.manage, code: 'website:categories' },
+  { module: 'website_products', action: PermissionAction.manage, code: 'website:products' },
+  { module: 'website_collections', action: PermissionAction.manage, code: 'website:collections' },
+  { module: 'website_settings', action: PermissionAction.manage, code: 'website:settings' },
 ];
 
 const ACTIONS: PermissionAction[] = [
@@ -55,15 +64,15 @@ const ROLES = [
 ];
 
 async function main() {
-  // 1. Seed Default Store (Cairo Flagship, EGP, Arabic, optional tax disabled by default)
+  // 1. Seed Default Store (Fayoum Flagship, EGP, Arabic, optional tax disabled by default)
   const store = await prisma.store.upsert({
     where: { code: 'CAI-01' },
     update: {},
     create: {
       code: 'CAI-01',
-      name: 'TALA Flagship — Zamalek Cairo',
-      nameAr: 'تلا الرئيسي — الزمالك القاهرة',
-      address: '26th of July Corridor, Zamalek, Cairo',
+      name: 'TALA Main — Hay Al-Gamea, Fayoum',
+      nameAr: 'تلا الرئيسي — حي الجامعة، الفيوم',
+      address: 'حي الجامعة، الفيوم',
       phone: '+20 2 2735 0000',
       settings: {
         create: {
@@ -118,20 +127,26 @@ async function main() {
     }
   }
 
-  // 4. Seed Payment Methods
+  // 4. Seed Payment Methods (Egyptian market: Cash, Cards, InstaPay, E-Wallets; Mada disabled)
   const paymentMethods = [
-    { code: 'CASH', name: 'Cash (EGP)', nameAr: 'نقدي (ج.م)', isPhysicalCash: true },
-    { code: 'CARD', name: 'Card / Meeza', nameAr: 'بطاقة / ميزة', isPhysicalCash: false },
-    { code: 'APPLE_PAY', name: 'Apple Pay', nameAr: 'Apple Pay', isPhysicalCash: false },
-    { code: 'BANK_TRANSFER', name: 'Bank Transfer', nameAr: 'تحويل بنكي', isPhysicalCash: false },
+    { code: 'CASH', name: 'Cash (EGP)', nameAr: 'نقدي (ج.م)', isPhysicalCash: true, isActive: true },
+    { code: 'CARD', name: 'Cards', nameAr: 'بطاقات', isPhysicalCash: false, isActive: true },
+    { code: 'INSTAPAY', name: 'InstaPay', nameAr: 'إنستاباي', isPhysicalCash: false, isActive: true },
+    { code: 'E_WALLET', name: 'E-Wallets', nameAr: 'محافظ إلكترونية', isPhysicalCash: false, isActive: true },
+    { code: 'APPLE_PAY', name: 'Apple Pay', nameAr: 'Apple Pay', isPhysicalCash: false, isActive: true },
+    { code: 'BANK_TRANSFER', name: 'Bank Transfer', nameAr: 'تحويل بنكي', isPhysicalCash: false, isActive: true },
   ];
   for (const pm of paymentMethods) {
     await prisma.paymentMethod.upsert({
       where: { code: pm.code },
-      update: {},
+      update: { name: pm.name, nameAr: pm.nameAr, isPhysicalCash: pm.isPhysicalCash, isActive: pm.isActive },
       create: pm,
     });
   }
+  await prisma.paymentMethod.updateMany({
+    where: { code: 'MADA' },
+    data: { isActive: false },
+  });
 
   // 5. Seed Default Cash Register
   const existingReg = await prisma.cashRegister.findFirst({ where: { storeId: store.id } });

@@ -56,7 +56,10 @@ function createSalesInMemoryPrisma() {
     customers: [],
     paymentMethods: [
       { id: 'pm-cash', code: 'CASH', name: 'Cash', nameAr: 'نقدي', isPhysicalCash: true, isActive: true },
-      { id: 'pm-card', code: 'CARD', name: 'Card', nameAr: 'بطاقة', isPhysicalCash: false, isActive: true },
+      { id: 'pm-card', code: 'CARD', name: 'Cards', nameAr: 'بطاقات', isPhysicalCash: false, isActive: true },
+      { id: 'pm-instapay', code: 'INSTAPAY', name: 'InstaPay', nameAr: 'إنستاباي', isPhysicalCash: false, isActive: true },
+      { id: 'pm-ewallet', code: 'E_WALLET', name: 'E-Wallets', nameAr: 'محافظ إلكترونية', isPhysicalCash: false, isActive: true },
+      { id: 'pm-mada', code: 'MADA', name: 'Mada', nameAr: 'مدى', isPhysicalCash: false, isActive: false },
     ],
     cashRegisters: [{ id: 'reg-1', storeId, name: 'Main Register', nameAr: 'الصندوق ١', isActive: true }],
     cashShifts: [],
@@ -210,7 +213,12 @@ function createSalesInMemoryPrisma() {
         },
       },
       paymentMethod: {
-        findMany: async () => s.paymentMethods,
+        findMany: async ({ where }: any = {}) =>
+          s.paymentMethods.filter((p: any) => {
+            if (where?.isActive !== undefined && p.isActive !== where.isActive) return false;
+            if (where?.code?.not && p.code === where.code.not) return false;
+            return true;
+          }),
         findUnique: async ({ where }: any) => s.paymentMethods.find((p: any) => p.code === where.code) || null,
       },
       discountRule: {
@@ -742,5 +750,84 @@ describe('Phase F: POS Checkout, Sales Returns & Cash Shift Reconciliation (Unit
     expect(rep.body.grossProfit).toBe(1800);
     expect(rep.body.paymentBreakdown.CASH).toBe(7340);
     expect(rep.body.paymentBreakdown.CARD).toBe(1780);
+  });
+
+  it('14. TALA-POS-001: supports InstaPay and E-Wallets, excludes Mada, and reflects new methods in reports', async () => {
+    // Active payment methods endpoint returns CASH, CARD, INSTAPAY, E_WALLET and never MADA
+    const pmRes = await request(app.getHttpServer())
+      .get('/api/v1/pos/payment-methods')
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .expect(200);
+    const codes = pmRes.body.map((pm: any) => pm.code);
+    expect(codes).toContain('CASH');
+    expect(codes).toContain('CARD');
+    expect(codes).toContain('INSTAPAY');
+    expect(codes).toContain('E_WALLET');
+    expect(codes).not.toContain('MADA');
+
+    // Open a new shift for checkout tests
+    await request(app.getHttpServer())
+      .post('/api/v1/cash-shifts/open')
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .send({ openingCash: 500 })
+      .expect(201);
+
+    const cashMovesBefore = prismaMock.state.cashMovements.length;
+
+    // 1. Mada is rejected -> 400
+    await request(app.getHttpServer())
+      .post('/api/v1/pos/checkout')
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .send({
+        idempotencyKey: 'chk-mada-reject',
+        items: [{ variantId, quantity: 1 }],
+        payments: [{ paymentMethodCode: 'MADA', amount: 1140 }],
+      })
+      .expect(400);
+
+    // 2. InstaPay checkout succeeds and saves payment method without adding CashMovement
+    const instapayRes = await request(app.getHttpServer())
+      .post('/api/v1/pos/checkout')
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .send({
+        idempotencyKey: 'chk-instapay-1',
+        items: [{ variantId, quantity: 1 }],
+        payments: [{ paymentMethodCode: 'INSTAPAY', amount: 1140, reference: 'IPA-1001' }],
+      })
+      .expect(201);
+    expect(instapayRes.body.payments[0].paymentMethodId).toBe('pm-instapay');
+    expect(prismaMock.state.cashMovements.length).toBe(cashMovesBefore);
+
+    // 3. E-Wallets checkout succeeds and saves payment method without adding CashMovement
+    const ewalletRes = await request(app.getHttpServer())
+      .post('/api/v1/pos/checkout')
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .send({
+        idempotencyKey: 'chk-ewallet-1',
+        items: [{ variantId, quantity: 1 }],
+        payments: [{ paymentMethodCode: 'E_WALLET', amount: 1140, reference: 'VF-CASH-2002' }],
+      })
+      .expect(201);
+    expect(ewalletRes.body.payments[0].paymentMethodId).toBe('pm-ewallet');
+    expect(prismaMock.state.cashMovements.length).toBe(cashMovesBefore);
+
+    // 4. Verify saved invoices list & sales report paymentBreakdown display INSTAPAY and E_WALLET
+    const invsRes = await request(app.getHttpServer())
+      .get('/api/v1/invoices')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    const savedInsta = invsRes.body.items.find((i: any) => i.id === instapayRes.body.id);
+    const savedWallet = invsRes.body.items.find((i: any) => i.id === ewalletRes.body.id);
+    expect(savedInsta.payments[0].paymentMethod.code).toBe('INSTAPAY');
+    expect(savedWallet.payments[0].paymentMethod.code).toBe('E_WALLET');
+
+    const repAfter = await request(app.getHttpServer())
+      .get('/api/v1/reports/sales')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(repAfter.body.paymentBreakdown.CASH).toBe(7340);
+    expect(repAfter.body.paymentBreakdown.CARD).toBe(1780);
+    expect(repAfter.body.paymentBreakdown.INSTAPAY).toBe(1140);
+    expect(repAfter.body.paymentBreakdown.E_WALLET).toBe(1140);
   });
 });

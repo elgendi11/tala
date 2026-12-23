@@ -8,6 +8,7 @@ ENV VITE_API_URL=${VITE_API_URL}
 COPY package.json package-lock.json ./
 COPY apps/api/package.json ./apps/api/package.json
 COPY apps/web/package.json ./apps/web/package.json
+COPY apps/storefront/package.json ./apps/storefront/package.json
 COPY packages/shared-types/package.json ./packages/shared-types/package.json
 COPY packages/shared-validation/package.json ./packages/shared-validation/package.json
 

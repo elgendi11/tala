@@ -21,6 +21,7 @@ import { UsersModule } from './modules/UsersModule';
 import { RolesModule } from './modules/RolesModule';
 import { SettingsModule } from './modules/SettingsModule';
 import { DesignSystemModule } from './modules/DesignSystemModule';
+import { WebsiteManagementModule } from './modules/WebsiteManagementModule';
 import { EmptyState } from './components/ui/Feedback';
 
 const MODULE_PERMISSION_MAP: Record<string, string | string[] | undefined> = {
@@ -38,6 +39,7 @@ const MODULE_PERMISSION_MAP: Record<string, string | string[] | undefined> = {
   roles: 'users:view',
   settings: 'settings:view',
   'design-system': 'settings:view',
+  website: 'website:view',
 };
 
 const ErpWorkspace: React.FC = () => {
@@ -125,6 +127,8 @@ const ErpWorkspace: React.FC = () => {
         return <SettingsModule />;
       case 'design-system':
         return <DesignSystemModule />;
+      case 'website':
+        return <WebsiteManagementModule />;
     }
   };
 

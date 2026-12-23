@@ -37,12 +37,25 @@ export class FinancialReportsService {
     ]);
 
     // 1. Authoritative Physical Cash Balance from CashShifts & CashMovements
+    // Only count OPENING_FLOAT on the earliest shift per cash register so carrying over
+    // a drawer float when opening a subsequent shift never double-counts cash.
+    const sortedShifts = [...cashShifts].sort(
+      (a, b) => new Date(a.openedAt).getTime() - new Date(b.openedAt).getTime()
+    );
+    const seenRegisters = new Set<string>();
     let physicalCashBalance = new Decimal(0);
-    for (const shift of cashShifts) {
+    for (const shift of sortedShifts) {
+      const regKey = shift.cashRegisterId ?? '__default__';
+      const isFirstShiftForRegister = !seenRegisters.has(regKey);
+      seenRegisters.add(regKey);
+
       for (const m of shift.movements) {
         const amt = new Decimal(m.amount.toString());
-        if (
-          m.type === CashMovementType.OPENING_FLOAT ||
+        if (m.type === CashMovementType.OPENING_FLOAT) {
+          if (isFirstShiftForRegister) {
+            physicalCashBalance = physicalCashBalance.plus(amt);
+          }
+        } else if (
           m.type === CashMovementType.CASH_SALE ||
           m.type === CashMovementType.CASH_IN
         ) {
@@ -52,6 +65,19 @@ export class FinancialReportsService {
           m.type === CashMovementType.CASH_OUT
         ) {
           physicalCashBalance = physicalCashBalance.minus(amt);
+        }
+      }
+    }
+
+    // Also apply CASH FinancialMovements recorded without an open CashShift
+    // (e.g. SUPPLIER_PAYMENT, EXPENSE_REVERSAL, MANUAL_REVENUE_REVERSAL;
+    // entries with cashMovementId already affect physicalCashBalance via cashShifts.movements above)
+    for (const fm of finMovements) {
+      if (fm.channel === FinancialChannel.CASH && !fm.cashMovementId) {
+        if (fm.direction === MovementDirection.IN) {
+          physicalCashBalance = physicalCashBalance.plus(fm.amount.toString());
+        } else {
+          physicalCashBalance = physicalCashBalance.minus(fm.amount.toString());
         }
       }
     }
@@ -73,9 +99,13 @@ export class FinancialReportsService {
       }
     }
 
-    // Add FinancialMovement BANK entries from Expenses & Manual Revenues (avoiding double-count of POS_PAYMENT)
+    // Add FinancialMovement BANK entries from Expenses & Manual Revenues (avoiding double-count of POS_PAYMENT and SUPPLIER_PAYMENT)
     for (const fm of finMovements) {
-      if (fm.channel === FinancialChannel.BANK && fm.sourceType !== 'POS_PAYMENT') {
+      if (
+        fm.channel === FinancialChannel.BANK &&
+        fm.sourceType !== 'POS_PAYMENT' &&
+        fm.sourceType !== 'SUPPLIER_PAYMENT'
+      ) {
         if (fm.direction === MovementDirection.IN) bankInflows = bankInflows.plus(fm.amount.toString());
         else bankOutflows = bankOutflows.plus(fm.amount.toString());
       }
@@ -105,7 +135,16 @@ export class FinancialReportsService {
           }
         : undefined;
 
-    const [invoices, returns, returnRevEntries, manualRevenues, expenses, suppliers, balances] = await Promise.all([
+    const [
+      invoices,
+      returns,
+      returnRevEntries,
+      manualRevenues,
+      rawExpenses,
+      reversalLinks,
+      suppliers,
+      balances,
+    ] = await Promise.all([
       this.prisma.salesInvoice.findMany({
         where: {
           storeId: actor.storeId,
@@ -149,17 +188,34 @@ export class FinancialReportsService {
                 ],
               },
             },
-            { approvedAt: { not: null } },
+            { status: ExpenseStatus.CANCELLED, approvedAt: { not: null } },
           ],
           ...(dateFilter ? { expenseDate: dateFilter } : {}),
         },
         include: { category: true },
+      }),
+      this.prisma.expense.findMany({
+        where: {
+          storeId: actor.storeId,
+          reversalOfId: { not: null },
+        },
+        select: { reversalOfId: true },
       }),
       this.prisma.supplier.findMany({
         where: { isArchived: false },
       }),
       this.getCashAndBankBalances(actor),
     ]);
+
+    // Exclude unpaid expenses that were directly cancelled after approval (never reversed),
+    // while keeping both sides of actual reversal pairs (original + negative reversal entry).
+    const reversedOriginalIds = new Set(
+      reversalLinks.map((r) => r.reversalOfId).filter((id): id is string => Boolean(id))
+    );
+    const expenses = rawExpenses.filter((exp) => {
+      if (exp.status !== ExpenseStatus.CANCELLED) return true;
+      return Boolean(exp.reversalOfId) || reversedOriginalIds.has(exp.id);
+    });
 
     // Net Sales & COGS (using Decimal, consistently ex-VAT)
     let grossSales = new Decimal(0);

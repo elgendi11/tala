@@ -8,6 +8,7 @@ import {
   CreditCard,
   Banknote,
   Smartphone,
+  Wallet,
   Split,
   CheckCircle2,
   LockOpen,
@@ -128,7 +129,7 @@ export const PosModule: React.FC = () => {
   const [custLookupBusy, setCustLookupBusy] = useState(false);
   const [custSaving, setCustSaving] = useState(false);
   const [custError, setCustError] = useState<string | null>(null);
-  const [paymentMode, setPaymentMode] = useState<'CASH' | 'CARD' | 'APPLE_PAY' | 'SPLIT'>('CASH');
+  const [paymentMode, setPaymentMode] = useState<'CASH' | 'CARD' | 'INSTAPAY' | 'E_WALLET' | 'APPLE_PAY' | 'SPLIT'>('CASH');
   const [splitCashAmount, setSplitCashAmount] = useState('0');
   const [discountPct, setDiscountPct] = useState<number>(0);
   const [submitting, setSubmitting] = useState(false);
@@ -1102,6 +1103,8 @@ export const PosModule: React.FC = () => {
                     [
                       { id: 'CASH', label: t.pos.cash, icon: <Banknote size={14} /> },
                       { id: 'CARD', label: t.pos.card, icon: <CreditCard size={14} /> },
+                      { id: 'INSTAPAY', label: t.pos.instapay, icon: <Smartphone size={14} /> },
+                      { id: 'E_WALLET', label: t.pos.eWallet, icon: <Wallet size={14} /> },
                       { id: 'APPLE_PAY', label: t.pos.applePay, icon: <Smartphone size={14} /> },
                       { id: 'SPLIT', label: t.pos.split, icon: <Split size={14} /> },
                     ] as const

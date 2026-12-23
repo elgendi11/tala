@@ -89,7 +89,7 @@ export async function apiRequest<T>(
   retryOn401 = true
 ): Promise<T> {
   const headers = new Headers(options.headers);
-  if (!headers.has('Content-Type') && options.body) {
+  if (!headers.has('Content-Type') && options.body && !(options.body instanceof FormData)) {
     headers.set('Content-Type', 'application/json');
   }
   if (accessTokenStore) {
@@ -142,5 +142,17 @@ export async function apiRequest<T>(
   }
 
   return payload as T;
+}
+
+export async function uploadWebsiteMedia(
+  file: File,
+  folder: 'banners' | 'stories' | 'categories' | 'collections' | 'settings'
+): Promise<{ url: string; mediaType: 'IMAGE' | 'VIDEO'; mimeType: string; sizeBytes: number }> {
+  const form = new FormData();
+  form.append('file', file);
+  return apiRequest(`/v1/admin/website/media/upload?folder=${encodeURIComponent(folder)}`, {
+    method: 'POST',
+    body: form,
+  });
 }
 

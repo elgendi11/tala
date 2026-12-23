@@ -31,7 +31,9 @@ const STATUS_LABELS: Record<string, { en: string; ar: string }> = {
 
 const CODE_LABELS: Record<string, { en: string; ar: string }> = {
   CASH: { en: 'Cash', ar: 'نقدي' },
-  CARD: { en: 'Mada / Card', ar: 'مدى / بطاقة' },
+  CARD: { en: 'Cards', ar: 'بطاقات' },
+  INSTAPAY: { en: 'InstaPay', ar: 'إنستاباي' },
+  E_WALLET: { en: 'E-Wallets', ar: 'محافظ إلكترونية' },
   BANK: { en: 'Bank', ar: 'بنكي' },
   BANK_TRANSFER: { en: 'Bank Transfer', ar: 'تحويل بنكي' },
   APPLE_PAY: { en: 'Apple Pay', ar: 'أبل باي' },

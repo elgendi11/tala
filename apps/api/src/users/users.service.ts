@@ -56,12 +56,83 @@ export class UsersService {
     private readonly auditService: AuditService
   ) {}
 
-  private assertCanAssignRoles(actor: AuthenticatedUser, roleCodes: string[]) {
+  private normalizePerms(codes: string[]): Set<string> {
+    return new Set(codes.map((c) => c.trim().replace('.', ':')));
+  }
+
+  private assertPermissionsWithinScope(
+    actor: AuthenticatedUser,
+    requiredPermissionCodes: string[],
+    errorMessage = 'Cannot grant permissions beyond your own authorized scope'
+  ) {
+    if (actor.roles.includes('SUPER_ADMIN')) return;
+    const actorPerms = this.normalizePerms(actor.permissions);
+    for (const code of requiredPermissionCodes) {
+      const normalized = code.trim().replace('.', ':');
+      if (!actorPerms.has(normalized)) {
+        throw new ForbiddenException(errorMessage);
+      }
+    }
+  }
+
+  private assertCanAssignRoles(
+    actor: AuthenticatedUser,
+    roles: { code: string; permissions?: { permission: { code: string } }[] }[]
+  ) {
+    const roleCodes = roles.map((r) => r.code);
     if (roleCodes.includes('SUPER_ADMIN') && !actor.roles.includes('SUPER_ADMIN')) {
       throw new ForbiddenException('Only SUPER_ADMIN can assign SUPER_ADMIN role');
     }
-    if (roleCodes.includes('OWNER') && !actor.roles.includes('SUPER_ADMIN') && !actor.roles.includes('OWNER')) {
+    if (
+      roleCodes.includes('OWNER') &&
+      !actor.roles.includes('SUPER_ADMIN') &&
+      !actor.roles.includes('OWNER')
+    ) {
       throw new ForbiddenException('Insufficient privileges to assign OWNER role');
+    }
+
+    const grantedPermissionCodes = roles.flatMap((r) =>
+      (r.permissions ?? []).map((rp) => rp.permission.code)
+    );
+    this.assertPermissionsWithinScope(
+      actor,
+      grantedPermissionCodes,
+      'Cannot assign roles granting permissions beyond your own authorized scope'
+    );
+  }
+
+  private assertCanManageTargetUser(
+    actor: AuthenticatedUser,
+    target: {
+      id: string;
+      roles: {
+        role: {
+          code: string;
+          permissions?: { permission: { code: string } }[];
+        };
+      }[];
+    },
+    action: 'credentials' | 'status' | 'roles' | 'sessions' | 'delete'
+  ) {
+    if (actor.roles.includes('SUPER_ADMIN')) return;
+
+    const targetRoleCodes = target.roles.map((r) => r.role.code);
+    if (targetRoleCodes.includes('SUPER_ADMIN')) {
+      throw new ForbiddenException(`Only SUPER_ADMIN can modify ${action} of SUPER_ADMIN`);
+    }
+    if (targetRoleCodes.includes('OWNER') && !actor.roles.includes('OWNER')) {
+      throw new ForbiddenException(`Insufficient privileges to modify ${action} of OWNER`);
+    }
+
+    if (target.id !== actor.id) {
+      const targetPerms = target.roles.flatMap((r) =>
+        (r.role.permissions ?? []).map((rp) => rp.permission.code)
+      );
+      this.assertPermissionsWithinScope(
+        actor,
+        targetPerms,
+        `Cannot modify ${action} of a user with permissions beyond your own authorized scope`
+      );
     }
   }
 
@@ -111,19 +182,27 @@ export class UsersService {
   }
 
   async create(actor: AuthenticatedUser, dto: CreateUserDto, ipAddress?: string) {
-    this.assertCanAssignRoles(actor, dto.roleCodes);
+    const requestedCodes = Array.from(
+      new Set(dto.roleCodes.map((c) => c.trim().toUpperCase()).filter(Boolean))
+    );
+    if (requestedCodes.length === 0) {
+      throw new BadRequestException('At least one valid role code is required');
+    }
+
+    const roles = await this.prisma.role.findMany({
+      where: { code: { in: requestedCodes } },
+      include: { permissions: { include: { permission: true } } },
+    });
+    if (roles.length !== requestedCodes.length) {
+      throw new BadRequestException('One or more invalid role codes');
+    }
+
+    this.assertCanAssignRoles(actor, roles);
 
     const normalizedEmail = dto.email.trim().toLowerCase();
     const existing = await this.prisma.user.findUnique({ where: { email: normalizedEmail } });
     if (existing) {
       throw new ConflictException('Email already registered');
-    }
-
-    const roles = await this.prisma.role.findMany({
-      where: { code: { in: dto.roleCodes } },
-    });
-    if (roles.length !== dto.roleCodes.length) {
-      throw new BadRequestException('One or more invalid role codes');
     }
 
     const passwordHash = await this.authService.hashPassword(dto.password);
@@ -149,7 +228,7 @@ export class UsersService {
       action: 'USER_CREATED',
       entityType: 'User',
       entityId: created.id,
-      afterData: { email: created.email, roles: dto.roleCodes },
+      afterData: { email: created.email, roles: requestedCodes },
       ipAddress,
     });
 
@@ -159,17 +238,57 @@ export class UsersService {
   async update(actor: AuthenticatedUser, id: string, dto: UpdateUserDto, ipAddress?: string) {
     const existing = await this.prisma.user.findFirst({
       where: { id, storeId: actor.storeId },
+      include: { roles: { include: { role: { include: { permissions: { include: { permission: true } } } } } } },
     });
     if (!existing) throw new NotFoundException('User not found');
 
-    const updated = await this.prisma.user.update({
-      where: { id },
-      data: {
-        ...(dto.fullName ? { fullName: dto.fullName.trim() } : {}),
-        ...(dto.fullNameAr ? { fullNameAr: dto.fullNameAr.trim() } : {}),
-        ...(dto.phone !== undefined ? { phone: dto.phone?.trim() || null } : {}),
-      },
-      include: { roles: { include: { role: true } } },
+    const changingCredentials = Boolean(dto.email || dto.password);
+    if (changingCredentials) {
+      this.assertCanManageTargetUser(actor, existing, 'credentials');
+    } else if (
+      existing.roles.some((r) => r.role.code === 'SUPER_ADMIN') &&
+      !actor.roles.includes('SUPER_ADMIN')
+    ) {
+      throw new ForbiddenException('Only SUPER_ADMIN can update SUPER_ADMIN user');
+    }
+
+    let nextEmail: string | undefined;
+    if (dto.email) {
+      const normalized = dto.email.trim().toLowerCase();
+      if (normalized !== existing.email) {
+        const taken = await this.prisma.user.findUnique({ where: { email: normalized } });
+        if (taken && taken.id !== id) {
+          throw new ConflictException('Email already registered');
+        }
+        nextEmail = normalized;
+      }
+    }
+
+    const nextPasswordHash = dto.password
+      ? await this.authService.hashPassword(dto.password)
+      : undefined;
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const user = await tx.user.update({
+        where: { id },
+        data: {
+          ...(nextEmail ? { email: nextEmail } : {}),
+          ...(nextPasswordHash ? { passwordHash: nextPasswordHash } : {}),
+          ...(dto.fullName ? { fullName: dto.fullName.trim() } : {}),
+          ...(dto.fullNameAr ? { fullNameAr: dto.fullNameAr.trim() } : {}),
+          ...(dto.phone !== undefined ? { phone: dto.phone?.trim() || null } : {}),
+        },
+        include: { roles: { include: { role: true } } },
+      });
+
+      if (nextEmail || nextPasswordHash) {
+        await tx.refreshToken.updateMany({
+          where: { userId: id, revokedAt: null },
+          data: { revokedAt: new Date() },
+        });
+      }
+
+      return user;
     });
 
     await this.auditService.log({
@@ -178,8 +297,17 @@ export class UsersService {
       action: 'USER_UPDATED',
       entityType: 'User',
       entityId: id,
-      beforeData: { fullName: existing.fullName, fullNameAr: existing.fullNameAr },
-      afterData: { fullName: updated.fullName, fullNameAr: updated.fullNameAr },
+      beforeData: {
+        email: existing.email,
+        fullName: existing.fullName,
+        fullNameAr: existing.fullNameAr,
+      },
+      afterData: {
+        email: updated.email,
+        fullName: updated.fullName,
+        fullNameAr: updated.fullNameAr,
+        passwordReset: Boolean(nextPasswordHash),
+      },
       ipAddress,
     });
 
@@ -198,14 +326,11 @@ export class UsersService {
 
     const target = await this.prisma.user.findFirst({
       where: { id, storeId: actor.storeId },
-      include: { roles: { include: { role: true } } },
+      include: { roles: { include: { role: { include: { permissions: { include: { permission: true } } } } } } },
     });
     if (!target) throw new NotFoundException('User not found');
 
-    const targetRoles = target.roles.map((r) => r.role.code);
-    if (targetRoles.includes('SUPER_ADMIN') && !actor.roles.includes('SUPER_ADMIN')) {
-      throw new ForbiddenException('Cannot modify status of SUPER_ADMIN');
-    }
+    this.assertCanManageTargetUser(actor, target, 'status');
 
     const updated = await this.prisma.$transaction(async (tx) => {
       const user = await tx.user.update({
@@ -247,20 +372,30 @@ export class UsersService {
       throw new ForbiddenException('Users cannot modify or elevate their own roles');
     }
 
-    this.assertCanAssignRoles(actor, roleCodes);
+    const requestedCodes = Array.from(
+      new Set(roleCodes.map((c) => c.trim().toUpperCase()).filter(Boolean))
+    );
+    if (requestedCodes.length === 0) {
+      throw new BadRequestException('At least one valid role code is required');
+    }
 
     const target = await this.prisma.user.findFirst({
       where: { id, storeId: actor.storeId },
-      include: { roles: { include: { role: true } } },
+      include: { roles: { include: { role: { include: { permissions: { include: { permission: true } } } } } } },
     });
     if (!target) throw new NotFoundException('User not found');
 
+    this.assertCanManageTargetUser(actor, target, 'roles');
+
     const roles = await this.prisma.role.findMany({
-      where: { code: { in: roleCodes } },
+      where: { code: { in: requestedCodes } },
+      include: { permissions: { include: { permission: true } } },
     });
-    if (roles.length !== roleCodes.length) {
+    if (roles.length !== requestedCodes.length) {
       throw new BadRequestException('One or more invalid role codes');
     }
+
+    this.assertCanAssignRoles(actor, roles);
 
     const updated = await this.prisma.$transaction(async (tx) => {
       await tx.userRole.deleteMany({ where: { userId: id } });
@@ -290,8 +425,11 @@ export class UsersService {
   async revokeSessions(actor: AuthenticatedUser, id: string, ipAddress?: string) {
     const target = await this.prisma.user.findFirst({
       where: { id, storeId: actor.storeId },
+      include: { roles: { include: { role: { include: { permissions: { include: { permission: true } } } } } } },
     });
     if (!target) throw new NotFoundException('User not found');
+
+    this.assertCanManageTargetUser(actor, target, 'sessions');
 
     await this.prisma.refreshToken.updateMany({
       where: { userId: id, revokedAt: null },
@@ -319,7 +457,7 @@ export class UsersService {
     const target = await this.prisma.user.findFirst({
       where: { id, storeId: actor.storeId },
       include: {
-        roles: { include: { role: true } },
+        roles: { include: { role: { include: { permissions: { include: { permission: true } } } } } },
         _count: {
           select: {
             salesInvoices: true,
@@ -333,10 +471,8 @@ export class UsersService {
     });
     if (!target) throw new NotFoundException('User not found');
 
+    this.assertCanManageTargetUser(actor, target, 'delete');
     const targetRoles = target.roles.map((r) => r.role.code);
-    if (targetRoles.includes('SUPER_ADMIN') && !actor.roles.includes('SUPER_ADMIN')) {
-      throw new ForbiddenException('Cannot delete SUPER_ADMIN user');
-    }
 
     const hasHistory =
       target._count.salesInvoices > 0 ||

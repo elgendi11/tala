@@ -9,6 +9,7 @@ export interface StoreSettingsView {
   storeCode: string;
   storeName: string;
   storeNameAr: string;
+  storeAddress: string | null;
   defaultCurrency: string;
   defaultLanguage: string;
   defaultTaxRate: number;
@@ -49,6 +50,7 @@ export class SettingsService {
       storeCode: store.code,
       storeName: store.name,
       storeNameAr: store.nameAr,
+      storeAddress: store.address ?? null,
       defaultCurrency: settings.defaultCurrency,
       defaultLanguage: settings.defaultLanguage,
       defaultTaxRate: rate,
@@ -76,12 +78,19 @@ export class SettingsService {
       dto.taxNumber === undefined ? before.taxNumber : dto.taxNumber?.trim() || null;
 
     await this.prisma.$transaction(async (tx) => {
-      if (dto.storeName !== undefined || dto.storeNameAr !== undefined) {
+      if (
+        dto.storeName !== undefined ||
+        dto.storeNameAr !== undefined ||
+        dto.storeAddress !== undefined
+      ) {
         await tx.store.update({
           where: { id: actor.storeId },
           data: {
             ...(dto.storeName !== undefined ? { name: dto.storeName.trim() } : {}),
             ...(dto.storeNameAr !== undefined ? { nameAr: dto.storeNameAr.trim() } : {}),
+            ...(dto.storeAddress !== undefined
+              ? { address: dto.storeAddress?.trim() || null }
+              : {}),
           },
         });
       }

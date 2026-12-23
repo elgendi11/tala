@@ -3,7 +3,7 @@ import { Observable, Subject, filter, interval, map, merge } from 'rxjs';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthenticatedUser } from '../auth/decorators/current-user.decorator';
 import { RealtimeEventsService } from '../realtime/realtime-events.service';
-import { ListChatMessagesQueryDto, SendChatMessageDto } from './dto/chat.dto';
+import { ChatTypingDto, ListChatMessagesQueryDto, SendChatMessageDto } from './dto/chat.dto';
 
 export interface ChatMessagePayload {
   id: string;
@@ -21,9 +21,19 @@ export interface ChatMessagePayload {
   };
 }
 
+export interface ChatTypingPayload {
+  storeId: string;
+  senderId: string;
+  senderName: string;
+  senderNameAr: string;
+  recipientId: string | null;
+  isTyping: boolean;
+}
+
 @Injectable()
 export class ChatService {
   private readonly chatStream$ = new Subject<ChatMessagePayload>();
+  private readonly typingStream$ = new Subject<ChatTypingPayload>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -210,10 +220,49 @@ export class ChatService {
         senderName: created.sender.fullName,
         senderNameAr: created.sender.fullNameAr,
         recipientId: dto.recipientId ?? null,
+        chatMessage: payload,
       },
     });
 
     return payload;
+  }
+
+  /** Broadcast live typing status to the team room or a specific DM recipient. */
+  async sendTyping(actor: AuthenticatedUser, dto: ChatTypingDto) {
+    const user = await this.prisma.user.findUnique({
+      where: { id: actor.id },
+      select: { fullName: true, fullNameAr: true },
+    });
+    const senderName = user?.fullName ?? actor.email;
+    const senderNameAr = user?.fullNameAr ?? senderName;
+
+    const typingPayload: ChatTypingPayload = {
+      storeId: actor.storeId,
+      senderId: actor.id,
+      senderName,
+      senderNameAr,
+      recipientId: dto.recipientId ?? null,
+      isTyping: dto.isTyping,
+    };
+
+    this.typingStream$.next(typingPayload);
+    this.realtimeEvents.emitTransient({
+      storeId: actor.storeId,
+      type: 'CHAT_TYPING',
+      title: `${senderName} is typing...`,
+      titleAr: `${senderNameAr} يكتب الآن...`,
+      message: '',
+      messageAr: '',
+      meta: {
+        senderId: actor.id,
+        senderName,
+        senderNameAr,
+        recipientId: dto.recipientId ?? null,
+        isTyping: dto.isTyping,
+      },
+    });
+
+    return { ok: true };
   }
 
   /** Mark unread private messages from peerId as read. */
@@ -230,7 +279,7 @@ export class ChatService {
     return { ok: true };
   }
 
-  /** SSE stream of incoming chat messages visible to the authenticated user. */
+  /** SSE stream of incoming chat messages and typing indicators visible to the authenticated user. */
   getChatSseStream(actor: AuthenticatedUser): Observable<MessageEvent> {
     const messages$ = this.chatStream$.pipe(
       filter((msg) => {
@@ -247,6 +296,21 @@ export class ChatService {
       )
     );
 
+    const typing$ = this.typingStream$.pipe(
+      filter((ev) => {
+        if (ev.storeId !== actor.storeId) return false;
+        if (ev.senderId === actor.id) return false;
+        if (!ev.recipientId) return true;
+        return ev.recipientId === actor.id;
+      }),
+      map(
+        (ev): MessageEvent => ({
+          type: 'CHAT_TYPING',
+          data: ev,
+        })
+      )
+    );
+
     const heartbeat$ = interval(25_000).pipe(
       map(
         (): MessageEvent => ({
@@ -256,6 +320,6 @@ export class ChatService {
       )
     );
 
-    return merge(messages$, heartbeat$);
+    return merge(messages$, typing$, heartbeat$);
   }
 }

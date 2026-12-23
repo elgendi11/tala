@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Building2, Palette, Receipt } from 'lucide-react';
+import { Check, Building2, Palette, Receipt, MapPin } from 'lucide-react';
 import { StoreFiscalMeta, useApp } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest, ApiError } from '../services/apiClient';
@@ -7,10 +7,12 @@ import { PageHeader } from '../components/ui/PageHeader';
 import { Input, Select } from '../components/ui/Input';
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
+import { syncDeviceLocation } from '../utils/deviceLocation';
 
 interface StoreSettingsApiResponse extends StoreFiscalMeta {
   storeId: string;
   storeCode: string;
+  storeAddress?: string | null;
 }
 
 export const SettingsModule: React.FC = () => {
@@ -19,6 +21,8 @@ export const SettingsModule: React.FC = () => {
 
   const [storeName, setStoreName] = useState('');
   const [storeNameAr, setStoreNameAr] = useState('');
+  const [storeAddress, setStoreAddress] = useState('');
+  const [syncingLoc, setSyncingLoc] = useState(false);
   const [taxEnabled, setTaxEnabled] = useState(false);
   const [taxRatePercent, setTaxRatePercent] = useState('0');
   const [taxNumber, setTaxNumber] = useState('');
@@ -39,6 +43,7 @@ export const SettingsModule: React.FC = () => {
         if (!active) return;
         setStoreName(res.storeName ?? '');
         setStoreNameAr(res.storeNameAr ?? '');
+        setStoreAddress(res.storeAddress ?? '');
         setTaxEnabled(res.defaultTaxRate > 0);
         setTaxRatePercent(String(Math.round(res.defaultTaxRate * 10000) / 100));
         setTaxNumber(res.taxNumber ?? '');
@@ -70,6 +75,7 @@ export const SettingsModule: React.FC = () => {
         body: JSON.stringify({
           storeName: storeName.trim(),
           storeNameAr: storeNameAr.trim(),
+          storeAddress: storeAddress.trim() || null,
           defaultLanguage: lang,
           taxEnabled,
           defaultTaxRate: parsedPct / 100,
@@ -144,6 +150,59 @@ export const SettingsModule: React.FC = () => {
             disabled={loading || !canEdit}
             onChange={(e) => setStoreNameAr(e.target.value)}
           />
+          <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end' }}>
+            <div style={{ flex: 1 }}>
+              <Input
+                label={lang === 'ar' ? 'موقع / عنوان المتجر' : 'Store Location / Address'}
+                value={storeAddress}
+                disabled={loading || !canEdit}
+                placeholder={lang === 'ar' ? 'حي الجامعة، الفيوم' : 'Hay Al-Gamea, Fayoum'}
+                onChange={(e) => setStoreAddress(e.target.value)}
+              />
+            </div>
+            <Button
+              type="button"
+              variant="glass"
+              size="sm"
+              icon={<MapPin size={14} />}
+              disabled={loading || !canEdit || syncingLoc}
+              onClick={async () => {
+                setSyncingLoc(true);
+                try {
+                  const loc = await syncDeviceLocation(true);
+                  if (loc) {
+                    const label = lang === 'ar' ? loc.labelAr : loc.labelEn;
+                    setStoreAddress(label);
+                    pushNotification({
+                      title: 'Location Synced',
+                      titleAr: 'تمت مزامنة موقع الجهاز',
+                      message: label,
+                      messageAr: `تم تحديد الموقع: ${label}`,
+                      type: 'success',
+                    });
+                  } else {
+                    pushNotification({
+                      title: 'Location Unavailable',
+                      titleAr: 'تعذر تحديد موقع الجهاز',
+                      message: 'Please allow location permission in your browser.',
+                      messageAr: 'يرجى السماح بصلاحية الموقع في المتصفح ثم المحاولة مرة أخرى.',
+                      type: 'warning',
+                    });
+                  }
+                } finally {
+                  setSyncingLoc(false);
+                }
+              }}
+            >
+              {syncingLoc
+                ? lang === 'ar'
+                  ? 'جاري التحديد...'
+                  : 'Syncing...'
+                : lang === 'ar'
+                ? 'مزامنة موقع الجهاز'
+                : 'Sync Location'}
+            </Button>
+          </div>
           <Input
             label={lang === 'ar' ? 'الرقم الضريبي (اختياري)' : 'Tax Registration Number (Optional)'}
             value={taxNumber}

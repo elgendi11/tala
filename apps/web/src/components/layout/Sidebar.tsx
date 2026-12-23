@@ -15,6 +15,7 @@ import {
   KeyRound,
   Settings,
   Layers,
+  Globe,
   PanelLeftClose,
   PanelLeftOpen,
 } from 'lucide-react';
@@ -59,6 +60,7 @@ const NAV_GROUPS: NavGroup[] = [
       { id: 'roles', permission: 'users:view', icon: <KeyRound size={18} /> },
       { id: 'settings', permission: 'settings:view', icon: <Settings size={18} /> },
       { id: 'design-system', permission: 'settings:view', icon: <Layers size={18} /> },
+      { id: 'website', permission: 'website:view', icon: <Globe size={18} /> },
     ],
   },
 ];

@@ -6,6 +6,7 @@ RUN apk add --no-cache openssl
 COPY package.json package-lock.json ./
 COPY apps/api/package.json ./apps/api/package.json
 COPY apps/web/package.json ./apps/web/package.json
+COPY apps/storefront/package.json ./apps/storefront/package.json
 COPY packages/shared-types/package.json ./packages/shared-types/package.json
 COPY packages/shared-validation/package.json ./packages/shared-validation/package.json
 
@@ -27,6 +28,7 @@ RUN apk add --no-cache openssl
 COPY package.json package-lock.json ./
 COPY apps/api/package.json ./apps/api/package.json
 COPY apps/web/package.json ./apps/web/package.json
+COPY apps/storefront/package.json ./apps/storefront/package.json
 COPY packages/shared-types/package.json ./packages/shared-types/package.json
 COPY packages/shared-validation/package.json ./packages/shared-validation/package.json
 COPY prisma ./prisma
@@ -37,7 +39,7 @@ RUN npm ci --omit=dev && \
 
 COPY --from=builder /app/apps/api/dist ./apps/api/dist
 
-RUN mkdir -p /app/uploads/products && chown -R node:node /app /app/uploads
+RUN mkdir -p /app/uploads/products /app/uploads/website/banners /app/uploads/website/stories /app/uploads/website/categories /app/uploads/website/collections /app/uploads/website/settings && chown -R node:node /app /app/uploads
 USER node
 
 EXPOSE 4000

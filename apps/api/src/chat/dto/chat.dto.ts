@@ -1,6 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsInt, IsNotEmpty, IsOptional, IsString, IsUUID, Max, MaxLength, Min } from 'class-validator';
+import { IsBoolean, IsInt, IsNotEmpty, IsOptional, IsString, IsUUID, Max, MaxLength, Min } from 'class-validator';
 
 export class ListChatMessagesQueryDto {
   @ApiPropertyOptional({ description: 'Omit for Team group chat; pass user UUID for private 1-to-1 chat' })
@@ -34,4 +34,15 @@ export class MarkChatReadDto {
   @ApiProperty()
   @IsUUID()
   peerId!: string;
+}
+
+export class ChatTypingDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsUUID()
+  recipientId?: string;
+
+  @ApiProperty()
+  @IsBoolean()
+  isTyping!: boolean;
 }

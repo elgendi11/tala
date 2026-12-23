@@ -32,6 +32,25 @@ function createProcurementPrismaMock() {
   const supplierPayments: any[] = [];
   const purchaseReturns: any[] = [];
   const purchaseReturnItems: any[] = [];
+  const cashShifts: any[] = [
+    {
+      id: '33333333-3333-4333-8333-333333333331',
+      storeId,
+      status: 'OPEN',
+      openingCash: 10000,
+      openedAt: new Date(),
+    },
+  ];
+  const cashMovements: any[] = [
+    {
+      id: 'cm-open-1',
+      cashShiftId: '33333333-3333-4333-8333-333333333331',
+      type: 'OPENING_FLOAT',
+      amount: 10000,
+      createdAt: new Date(),
+    },
+  ];
+  const financialMovements: any[] = [];
   const auditLogs: any[] = [];
 
   const hydratePO = (po: any) => ({
@@ -48,6 +67,10 @@ function createProcurementPrismaMock() {
     storeId,
     balances,
     movements,
+    supplierPayments,
+    cashShifts,
+    cashMovements,
+    financialMovements,
     auditLogs,
     user: {
       findUnique: async ({ where, include }: any) => {
@@ -83,7 +106,11 @@ function createProcurementPrismaMock() {
       },
     },
     category: {
-      findMany: async () => categories,
+      findMany: async () =>
+        categories.map((c) => ({
+          ...c,
+          _count: { products: products.filter((p) => p.categoryId === c.id && !p.isArchived).length },
+        })),
       findUnique: async ({ where }: any) => categories.find((c) => c.id === where.id) || null,
     },
     product: {
@@ -142,7 +169,16 @@ function createProcurementPrismaMock() {
       count: async () => suppliers.length,
       findUnique: async ({ where }: any) => {
         const s = suppliers.find((x) => x.id === where.id);
-        return s ? { ...s, _count: { purchaseOrders: 0, purchaseInvoices: 0, payments: 0, purchaseReturns: 0 } } : null;
+        if (!s) return null;
+        return {
+          ...s,
+          _count: {
+            purchaseOrders: purchaseOrders.filter((p) => p.supplierId === s.id).length,
+            purchaseInvoices: purchaseInvoices.filter((i) => i.supplierId === s.id).length,
+            payments: supplierPayments.filter((p) => p.supplierId === s.id).length,
+            purchaseReturns: purchaseReturns.filter((r) => r.supplierId === s.id).length,
+          },
+        };
       },
       create: async ({ data }: any) => {
         const s = { id: crypto.randomUUID(), isActive: true, isArchived: false, ...data, createdAt: new Date(), updatedAt: new Date() };
@@ -153,6 +189,11 @@ function createProcurementPrismaMock() {
         const s = suppliers.find((x) => x.id === where.id);
         Object.assign(s, data, { updatedAt: new Date() });
         return s;
+      },
+      delete: async ({ where }: any) => {
+        const idx = suppliers.findIndex((x) => x.id === where.id);
+        if (idx === -1) throw new Error('Not found');
+        return suppliers.splice(idx, 1)[0];
       },
     },
     purchaseOrder: {
@@ -245,14 +286,48 @@ function createProcurementPrismaMock() {
     },
     supplierPayment: {
       findMany: async ({ where }: any) =>
-        supplierPayments.filter((p) => (!where.supplierId || p.supplierId === where.supplierId)),
+        supplierPayments.filter(
+          (p) =>
+            (!where?.supplierId || p.supplierId === where.supplierId) &&
+            (!where?.storeId || p.storeId === where.storeId)
+        ),
+      findFirst: async ({ where }: any) =>
+        supplierPayments.find(
+          (p) =>
+            (!where?.id || p.id === where.id) &&
+            (!where?.storeId || p.storeId === where.storeId)
+        ) || null,
       findUnique: async ({ where }: any) =>
         supplierPayments.find((p) => p.idempotencyKey === where.idempotencyKey) || null,
       create: async ({ data }: any) => {
-        const p = { id: crypto.randomUUID(), ...data, paidAt: new Date(), createdAt: new Date() };
+        const p = { id: crypto.randomUUID(), paidAt: new Date(), ...data, createdAt: new Date() };
         supplierPayments.push(p);
         return p;
       },
+      update: async ({ where, data }: any) => {
+        const p = supplierPayments.find((x) => x.id === where.id);
+        Object.assign(p, data, { updatedAt: new Date() });
+        return p;
+      },
+    },
+    payment: {
+      findMany: async () => [],
+    },
+    cashShift: {
+      findFirst: async ({ where }: any) =>
+        cashShifts.find(
+          (sh) =>
+            (!where?.id || sh.id === where.id) &&
+            (!where?.storeId || sh.storeId === where.storeId) &&
+            (!where?.status || sh.status === where.status)
+        ) || null,
+      findMany: async ({ where }: any) =>
+        cashShifts
+          .filter((sh) => !where?.storeId || sh.storeId === where.storeId)
+          .map((sh) => ({
+            ...sh,
+            movements: cashMovements.filter((m) => m.cashShiftId === sh.id),
+          })),
     },
     purchaseReturn: {
       findMany: async ({ where }: any) =>
@@ -273,7 +348,41 @@ function createProcurementPrismaMock() {
       },
     },
     cashMovement: {
-      create: async ({ data }: any) => data,
+      create: async ({ data }: any) => {
+        const cm = { id: crypto.randomUUID(), ...data, createdAt: new Date() };
+        cashMovements.push(cm);
+        return cm;
+      },
+      update: async ({ where, data }: any) => {
+        const cm = cashMovements.find((x) => x.id === where.id);
+        if (cm) Object.assign(cm, data);
+        return cm;
+      },
+      delete: async ({ where }: any) => {
+        const idx = cashMovements.findIndex((x) => x.id === where.id);
+        if (idx !== -1) return cashMovements.splice(idx, 1)[0];
+        return null;
+      },
+    },
+    financialMovement: {
+      findMany: async ({ where }: any) =>
+        financialMovements.filter((fm) => !where?.storeId || fm.storeId === where.storeId),
+      findFirst: async ({ where }: any) =>
+        financialMovements.find(
+          (fm) =>
+            (!where?.storeId || fm.storeId === where.storeId) &&
+            (!where?.referenceKey || fm.referenceKey === where.referenceKey)
+        ) || null,
+      create: async ({ data }: any) => {
+        const fm = { id: crypto.randomUUID(), occurredAt: new Date(), ...data, createdAt: new Date() };
+        financialMovements.push(fm);
+        return fm;
+      },
+      update: async ({ where, data }: any) => {
+        const fm = financialMovements.find((x) => x.id === where.id);
+        if (fm) Object.assign(fm, data);
+        return fm;
+      },
     },
     auditLog: {
       create: async ({ data }: any) => {
@@ -575,5 +684,568 @@ describe('Phase E: Supplier & Procurement Acceptance Scenario', () => {
     expect(st.body.summary.totalReturned).toBe(5000);
     expect(st.body.summary.outstandingBalance).toBe(45000);
     expect(st.body.summary.reconciled).toBe(true);
+  });
+
+  it('16. TALA-PUR-001: CASH & CREDIT Purchase Orders, Cash Treasury / Bank deduction without silent skips, and no duplicate payments/movements', async () => {
+    // Baseline cash & bank balances (opening cash 10,000; earlier 50,000 bank supplier payment -> bank -50,000)
+    const balBefore = await request(app.getHttpServer())
+      .get('/api/v1/financial-reports/cash-balances')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    const startCash = balBefore.body.physicalCashBalance;
+    const startBank = balBefore.body.bankBalance;
+    const stockBefore = prismaMock.balances[0].quantity;
+    const movesBefore = prismaMock.movements.length;
+
+    // Fresh supplier for isolated balance & statement verification
+    const supRes = await request(app.getHttpServer())
+      .post('/api/v1/suppliers')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ name: 'Atelier Silk Co', nameAr: 'شركة حرير أتيليه' })
+      .expect(201);
+    const freshSupId = supRes.body.id;
+
+    // A. Create CASH PO (paymentSource: CASH), retain paymentType across DRAFT edit, verify stock unchanged
+    const cashPo = await request(app.getHttpServer())
+      .post('/api/v1/purchases')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        supplierId: freshSupId,
+        paymentType: 'CASH',
+        paymentSource: 'CASH',
+        items: [{ variantId, orderedQty: 10, unitCost: 200 }],
+      })
+      .expect(201);
+    expect(cashPo.body.paymentType).toBe('CASH');
+    expect(cashPo.body.paymentSource).toBe('CASH');
+    expect(prismaMock.balances[0].quantity).toBe(stockBefore);
+
+    const editedCashPo = await request(app.getHttpServer())
+      .patch(`/api/v1/purchases/${cashPo.body.id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ notes: 'Retain CASH type on edit' })
+      .expect(200);
+    expect(editedCashPo.body.paymentType).toBe('CASH');
+    expect(editedCashPo.body.paymentSource).toBe('CASH');
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/purchases/${cashPo.body.id}/approve`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(prismaMock.balances[0].quantity).toBe(stockBefore);
+
+    // Register Cash Purchase Invoice with immediate payment confirmation from Cash Treasury (open shift)
+    const cashInv1 = await request(app.getHttpServer())
+      .post('/api/v1/purchase-invoices')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        supplierId: freshSupId,
+        purchaseOrderId: cashPo.body.id,
+        invoiceNumber: 'CASH-INV-001',
+        subtotal: 2000,
+        confirmPayment: true,
+        paymentSource: 'CASH',
+        idempotencyKey: 'cash-inv-idem-1',
+      })
+      .expect(201);
+    expect(cashInv1.body.paymentStatus).toBe('PAID');
+    expect(cashInv1.body.outstandingAmount).toBe(0);
+
+    // Retry with same idempotencyKey -> 409 (no duplicate payment or duplicate invoice)
+    await request(app.getHttpServer())
+      .post('/api/v1/purchase-invoices')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        supplierId: freshSupId,
+        purchaseOrderId: cashPo.body.id,
+        invoiceNumber: 'CASH-INV-001-RETRY',
+        subtotal: 2000,
+        confirmPayment: true,
+        paymentSource: 'CASH',
+        idempotencyKey: 'cash-inv-idem-1',
+      })
+      .expect(409);
+
+    // Paying an already PAID invoice again is rejected -> 400
+    await request(app.getHttpServer())
+      .post('/api/v1/supplier-payments')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        supplierId: freshSupId,
+        purchaseInvoiceId: cashInv1.body.id,
+        amount: 100,
+        method: 'CASH',
+        idempotencyKey: 'cash-inv-double-pay',
+      })
+      .expect(400);
+
+    const balAfterTreasuryOpen = await request(app.getHttpServer())
+      .get('/api/v1/financial-reports/cash-balances')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(balAfterTreasuryOpen.body.physicalCashBalance).toBe(startCash - 2000);
+    expect(balAfterTreasuryOpen.body.bankBalance).toBe(startBank);
+
+    // B. Simulate closed CashShift -> Cash Treasury payment MUST STILL deduct physicalCashBalance (never silently skipped!)
+    prismaMock.cashShifts[0].status = 'CLOSED';
+    const cashPoNoShift = await request(app.getHttpServer())
+      .post('/api/v1/purchases')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        supplierId: freshSupId,
+        paymentType: 'CASH',
+        paymentSource: 'CASH',
+        items: [{ variantId, orderedQty: 5, unitCost: 200 }],
+      })
+      .expect(201);
+    await request(app.getHttpServer())
+      .post(`/api/v1/purchases/${cashPoNoShift.body.id}/approve`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+
+    await request(app.getHttpServer())
+      .post('/api/v1/purchase-invoices')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        supplierId: freshSupId,
+        purchaseOrderId: cashPoNoShift.body.id,
+        invoiceNumber: 'CASH-INV-NOSHIFT',
+        subtotal: 1000,
+        confirmPayment: true,
+        paymentSource: 'CASH',
+        idempotencyKey: 'cash-inv-idem-noshift',
+      })
+      .expect(201);
+
+    const balAfterTreasuryClosedShift = await request(app.getHttpServer())
+      .get('/api/v1/financial-reports/cash-balances')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(balAfterTreasuryClosedShift.body.physicalCashBalance).toBe(startCash - 3000);
+    prismaMock.cashShifts[0].status = 'OPEN';
+
+    // C. Cash Purchase paid from BANK
+    const cashPoBank = await request(app.getHttpServer())
+      .post('/api/v1/purchases')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        supplierId: freshSupId,
+        paymentType: 'CASH',
+        paymentSource: 'BANK',
+        items: [{ variantId, orderedQty: 5, unitCost: 300 }],
+      })
+      .expect(201);
+    await request(app.getHttpServer())
+      .post(`/api/v1/purchases/${cashPoBank.body.id}/approve`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+
+    const bankInv = await request(app.getHttpServer())
+      .post('/api/v1/purchase-invoices')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        supplierId: freshSupId,
+        purchaseOrderId: cashPoBank.body.id,
+        invoiceNumber: 'CASH-INV-BANK',
+        subtotal: 1500,
+        confirmPayment: true,
+        paymentSource: 'BANK',
+        idempotencyKey: 'cash-inv-idem-bank',
+      })
+      .expect(201);
+    expect(bankInv.body.paymentStatus).toBe('PAID');
+
+    const balAfterBank = await request(app.getHttpServer())
+      .get('/api/v1/financial-reports/cash-balances')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(balAfterBank.body.bankBalance).toBe(startBank - 1500);
+    expect(balAfterBank.body.physicalCashBalance).toBe(startCash - 3000);
+
+    // D. CREDIT PO: increases supplier balance on invoice, reflects in statement, paid later
+    const creditPo = await request(app.getHttpServer())
+      .post('/api/v1/purchases')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        supplierId: freshSupId,
+        paymentType: 'CREDIT',
+        items: [{ variantId, orderedQty: 10, unitCost: 400 }],
+      })
+      .expect(201);
+    expect(creditPo.body.paymentType).toBe('CREDIT');
+
+    const editedCreditPo = await request(app.getHttpServer())
+      .patch(`/api/v1/purchases/${creditPo.body.id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ notes: 'Credit terms 30d' })
+      .expect(200);
+    expect(editedCreditPo.body.paymentType).toBe('CREDIT');
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/purchases/${creditPo.body.id}/approve`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+
+    const creditInv = await request(app.getHttpServer())
+      .post('/api/v1/purchase-invoices')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        supplierId: freshSupId,
+        purchaseOrderId: creditPo.body.id,
+        invoiceNumber: 'CREDIT-INV-001',
+        subtotal: 4000,
+      })
+      .expect(201);
+    expect(creditInv.body.paymentStatus).toBe('UNPAID');
+    expect(creditInv.body.outstandingAmount).toBe(4000);
+
+    const supMid = await request(app.getHttpServer())
+      .get(`/api/v1/suppliers/${freshSupId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(Number(supMid.body.balance)).toBe(4000);
+
+    const stCredit = await request(app.getHttpServer())
+      .get(`/api/v1/suppliers/${freshSupId}/statement`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(stCredit.body.summary.outstandingBalance).toBe(4000);
+    expect(stCredit.body.lines.some((l: any) => l.reference === 'CREDIT-INV-001' && l.credit === 4000)).toBe(true);
+
+    // Later supplier payment reduces supplier balance
+    await request(app.getHttpServer())
+      .post('/api/v1/supplier-payments')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        supplierId: freshSupId,
+        purchaseInvoiceId: creditInv.body.id,
+        amount: 1500,
+        method: 'BANK_TRANSFER',
+        idempotencyKey: 'credit-later-pay-1',
+      })
+      .expect(201);
+
+    const stAfterLaterPay = await request(app.getHttpServer())
+      .get(`/api/v1/suppliers/${freshSupId}/statement`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(stAfterLaterPay.body.summary.outstandingBalance).toBe(2500);
+    expect(stAfterLaterPay.body.summary.reconciled).toBe(true);
+
+    // E. Inventory increases ONLY on partial/full Goods Receipt (still unchanged until GRN)
+    expect(prismaMock.balances[0].quantity).toBe(stockBefore);
+    expect(prismaMock.movements.length).toBe(movesBefore);
+
+    const creditPoItemId = creditPo.body.items[0].id;
+    await request(app.getHttpServer())
+      .post('/api/v1/goods-receipts')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        purchaseOrderId: creditPo.body.id,
+        items: [{ purchaseOrderItemId: creditPoItemId, acceptedQty: 4 }],
+      })
+      .expect(201);
+    expect(prismaMock.balances[0].quantity).toBe(stockBefore + 4);
+    expect(prismaMock.movements.length).toBe(movesBefore + 1);
+
+    const poPartial = await request(app.getHttpServer())
+      .get(`/api/v1/purchases/${creditPo.body.id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(poPartial.body.status).toBe('PARTIALLY_RECEIVED');
+  });
+
+  it('17. CASH PURCHASE RULE: rejects missing confirmation, missing payment source, or failed payment without leaving UNPAID or PAID invoice', async () => {
+    const sup = await request(app.getHttpServer())
+      .post('/api/v1/suppliers')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ name: 'Strict Cash Supplier', nameAr: 'مورد نقدي صارم' })
+      .expect(201);
+    const strictSupId = sup.body.id;
+
+    // Create CASH PO without pre-set paymentSource
+    const cashPo = await request(app.getHttpServer())
+      .post('/api/v1/purchases')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        supplierId: strictSupId,
+        paymentType: 'CASH',
+        items: [{ variantId, orderedQty: 3, unitCost: 500 }],
+      })
+      .expect(201);
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/purchases/${cashPo.body.id}/approve`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+
+    // 1. Missing payment confirmation (confirmPayment omitted / false) -> 400 rejected
+    await request(app.getHttpServer())
+      .post('/api/v1/purchase-invoices')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        supplierId: strictSupId,
+        purchaseOrderId: cashPo.body.id,
+        invoiceNumber: 'CASH-STRICT-NO-CONFIRM',
+        subtotal: 1500,
+      })
+      .expect(400);
+
+    // 2. Payment confirmed, but missing paymentSource -> 400 rejected
+    await request(app.getHttpServer())
+      .post('/api/v1/purchase-invoices')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        supplierId: strictSupId,
+        purchaseOrderId: cashPo.body.id,
+        invoiceNumber: 'CASH-STRICT-NO-SOURCE',
+        subtotal: 1500,
+        confirmPayment: true,
+      })
+      .expect(400);
+
+    // 3. Payment failure (invalid cashShiftId) -> 400 rejected, no invoice created
+    await request(app.getHttpServer())
+      .post('/api/v1/purchase-invoices')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        supplierId: strictSupId,
+        purchaseOrderId: cashPo.body.id,
+        invoiceNumber: 'CASH-STRICT-BAD-SHIFT',
+        subtotal: 1500,
+        confirmPayment: true,
+        paymentSource: 'CASH',
+        cashShiftId: '99999999-9999-4999-8999-999999999999',
+        idempotencyKey: 'strict-bad-shift-1',
+      })
+      .expect(400);
+
+    // Verify ZERO invoices were created and supplier balance remained 0 after rejected attempts
+    const invsBeforeSuccess = await request(app.getHttpServer())
+      .get('/api/v1/purchase-invoices')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(
+      invsBeforeSuccess.body.filter((i: any) => i.supplierId === strictSupId)
+    ).toHaveLength(0);
+
+    const supCheck = await request(app.getHttpServer())
+      .get(`/api/v1/suppliers/${strictSupId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(Number(supCheck.body.balance)).toBe(0);
+
+    // 4. Valid confirmed payment with selected Bank source -> creates PAID invoice and records payment once
+    const paidInv = await request(app.getHttpServer())
+      .post('/api/v1/purchase-invoices')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        supplierId: strictSupId,
+        purchaseOrderId: cashPo.body.id,
+        invoiceNumber: 'CASH-STRICT-OK',
+        subtotal: 1500,
+        confirmPayment: true,
+        paymentSource: 'BANK',
+        idempotencyKey: 'strict-cash-ok-1',
+      })
+      .expect(201);
+    expect(paidInv.body.paymentStatus).toBe('PAID');
+    expect(paidInv.body.outstandingAmount).toBe(0);
+    expect(paidInv.body.payment?.id).toBeDefined();
+  });
+
+  it('18. TALA-SUP-001: general and invoice-linked supplier payments (partial & full) update supplier balance, statement, and cash/bank balances', async () => {
+    const balStart = await request(app.getHttpServer())
+      .get('/api/v1/financial-reports/cash-balances')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    const startCash = balStart.body.physicalCashBalance;
+    const startBank = balStart.body.bankBalance;
+
+    // Supplier with opening balance 5,000 EGP
+    const sup = await request(app.getHttpServer())
+      .post('/api/v1/suppliers')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        name: 'Geneva Strap Supply',
+        nameAr: 'توريد أحزمة جنيف',
+        openingBalance: 5000,
+      })
+      .expect(201);
+    const supId = sup.body.id;
+
+    // Partial on-account supplier payment via Cash Treasury (2,000 EGP) with reference & notes
+    const payCash = await request(app.getHttpServer())
+      .post('/api/v1/supplier-payments')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        supplierId: supId,
+        amount: 2000,
+        method: 'CASH',
+        reference: 'VOUCHER-CASH-01',
+        notes: 'Partial settlement from treasury',
+        idempotencyKey: 'sup-001-cash-partial',
+      })
+      .expect(201);
+    expect(Number(payCash.body.amount)).toBe(2000);
+    expect(payCash.body.notes).toBe('Partial settlement from treasury');
+
+    // Duplicate idempotencyKey rejected -> 409
+    await request(app.getHttpServer())
+      .post('/api/v1/supplier-payments')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        supplierId: supId,
+        amount: 2000,
+        method: 'CASH',
+        idempotencyKey: 'sup-001-cash-partial',
+      })
+      .expect(409);
+
+    // Remaining balance paid via Bank Account (3,000 EGP) -> full settlement of opening balance
+    await request(app.getHttpServer())
+      .post('/api/v1/supplier-payments')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        supplierId: supId,
+        amount: 3000,
+        method: 'BANK_TRANSFER',
+        reference: 'TRF-BANK-02',
+        notes: 'Final settlement via bank',
+        idempotencyKey: 'sup-001-bank-full',
+      })
+      .expect(201);
+
+    // Verify supplier balance & reconciled statement (5,000 - 2,000 - 3,000 = 0)
+    const supAfter = await request(app.getHttpServer())
+      .get(`/api/v1/suppliers/${supId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(Number(supAfter.body.balance)).toBe(0);
+
+    const st = await request(app.getHttpServer())
+      .get(`/api/v1/suppliers/${supId}/statement`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(st.body.summary.openingBalance).toBe(5000);
+    expect(st.body.summary.totalPaid).toBe(5000);
+    expect(st.body.summary.outstandingBalance).toBe(0);
+    expect(st.body.summary.reconciled).toBe(true);
+    expect(
+      st.body.lines.some(
+        (l: any) => l.type === 'SUPPLIER_PAYMENT' && l.reference === 'VOUCHER-CASH-01' && l.debit === 2000
+      )
+    ).toBe(true);
+    expect(
+      st.body.lines.some(
+        (l: any) => l.type === 'SUPPLIER_PAYMENT' && l.reference === 'TRF-BANK-02' && l.debit === 3000
+      )
+    ).toBe(true);
+
+    // Verify Cash Treasury & Bank balances updated accurately
+    const balEnd = await request(app.getHttpServer())
+      .get('/api/v1/financial-reports/cash-balances')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(balEnd.body.physicalCashBalance).toBe(startCash - 2000);
+    expect(balEnd.body.bankBalance).toBe(startBank - 3000);
+  });
+
+  it('19. TALA-SUP-002: openingBalanceDate, delete supplier guard, auto payment reference, and edit supplier payment reconciliation', async () => {
+    const balStart = await request(app.getHttpServer())
+      .get('/api/v1/financial-reports/cash-balances')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    const startCash = balStart.body.physicalCashBalance;
+    const startBank = balStart.body.bankBalance;
+
+    // 1. Create supplier with openingBalance + openingBalanceDate
+    const sup = await request(app.getHttpServer())
+      .post('/api/v1/suppliers')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        name: 'Opening Date Jewels',
+        nameAr: 'مجوهرات الرصيد الافتتاحي',
+        openingBalance: 4000,
+        openingBalanceDate: '2026-12-01T00:00:00.000Z',
+      })
+      .expect(201);
+    expect(Number(sup.body.openingBalance)).toBe(4000);
+    expect(Number(sup.body.balance)).toBe(4000);
+
+    // 2. Update openingBalance (+1000 delta -> balance becomes 5000)
+    const updatedSup = await request(app.getHttpServer())
+      .patch(`/api/v1/suppliers/${sup.body.id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        openingBalance: 5000,
+        openingBalanceDate: '2026-12-02T00:00:00.000Z',
+      })
+      .expect(200);
+    expect(Number(updatedSup.body.openingBalance)).toBe(5000);
+    expect(Number(updatedSup.body.balance)).toBe(5000);
+
+    // 3. Record supplier payment WITHOUT manual reference -> auto-generated SPAY-YYYY-XXXXXX
+    const pay = await request(app.getHttpServer())
+      .post('/api/v1/supplier-payments')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        supplierId: sup.body.id,
+        amount: 1500,
+        method: 'CASH',
+        idempotencyKey: 'sup-auto-ref-1',
+      })
+      .expect(201);
+    expect(pay.body.reference).toMatch(/^SPAY-\d{4}-\d{6}$/);
+
+    // 4. Cannot hard-delete supplier that has payments -> 400
+    await request(app.getHttpServer())
+      .delete(`/api/v1/suppliers/${sup.body.id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(400);
+
+    // 5. Edit supplier payment: change amount 1500 -> 2000 AND switch CASH -> BANK_TRANSFER
+    const editedPay = await request(app.getHttpServer())
+      .patch(`/api/v1/supplier-payments/${pay.body.id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        amount: 2000,
+        method: 'BANK_TRANSFER',
+        notes: 'Corrected to bank transfer',
+      })
+      .expect(200);
+    expect(Number(editedPay.body.amount)).toBe(2000);
+    expect(editedPay.body.method).toBe('BANK_TRANSFER');
+
+    // Verify statement uses openingBalanceDate & reconciled balance (5000 - 2000 = 3000)
+    const stmt = await request(app.getHttpServer())
+      .get(`/api/v1/suppliers/${sup.body.id}/statement`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(stmt.body.summary.outstandingBalance).toBe(3000);
+    expect(stmt.body.summary.reconciled).toBe(true);
+    expect(stmt.body.lines[0].type).toBe('OPENING_BALANCE');
+    expect(new Date(stmt.body.lines[0].date).toISOString().slice(0, 10)).toBe('2026-12-02');
+    expect(stmt.body.lines[1].paymentId).toBe(pay.body.id);
+
+    // Verify cash restored (back to startCash) and bank reduced by 2000
+    const balEnd = await request(app.getHttpServer())
+      .get('/api/v1/financial-reports/cash-balances')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(balEnd.body.physicalCashBalance).toBe(startCash);
+    expect(balEnd.body.bankBalance).toBe(startBank - 2000);
+
+    // 6. Fresh supplier with zero transactions CAN be hard-deleted -> 200
+    const tempSup = await request(app.getHttpServer())
+      .post('/api/v1/suppliers')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ name: 'Temp Supplier', nameAr: 'مورد مؤقت', openingBalance: 0 })
+      .expect(201);
+    const delRes = await request(app.getHttpServer())
+      .delete(`/api/v1/suppliers/${tempSup.body.id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(delRes.body.deleted).toBe(true);
   });
 });

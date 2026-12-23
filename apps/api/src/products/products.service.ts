@@ -149,6 +149,9 @@ export class ProductsService {
 
     const category = await this.prisma.category.findUnique({ where: { id: dto.categoryId } });
     if (!category) throw new BadRequestException('Invalid categoryId');
+    if (!category.isActive) {
+      throw new BadRequestException('Category is deactivated and cannot be used for new products');
+    }
 
     if (dto.brandId) {
       const brand = await this.prisma.brand.findUnique({ where: { id: dto.brandId } });
@@ -279,6 +282,16 @@ export class ProductsService {
     const nextSelling = dto.sellingPrice ?? Number(existing.sellingPrice);
     const nextMin = dto.minSellingPrice ?? Number(existing.minSellingPrice);
     this.assertPricingValid(nextSelling, nextMin);
+
+    // Moving a product to another category requires that category to exist and be active.
+    // Keeping the current category (even if it was later deactivated) stays allowed.
+    if (dto.categoryId && dto.categoryId !== existing.categoryId) {
+      const target = await this.prisma.category.findUnique({ where: { id: dto.categoryId } });
+      if (!target) throw new BadRequestException('Invalid categoryId');
+      if (!target.isActive) {
+        throw new BadRequestException('Category is deactivated and cannot be assigned to products');
+      }
+    }
 
     const updated = await this.prisma.$transaction(async (tx) => {
       if (dto.imageUrl?.trim()) {

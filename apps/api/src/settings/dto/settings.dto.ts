@@ -27,6 +27,12 @@ export class UpdateStoreSettingsDto {
   @MaxLength(120)
   storeNameAr?: string;
 
+  @ApiPropertyOptional({ example: 'حي الجامعة، الفيوم', nullable: true })
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  storeAddress?: string | null;
+
   @ApiPropertyOptional({ enum: ['ar', 'en'] })
   @IsOptional()
   @IsIn(['ar', 'en'])
