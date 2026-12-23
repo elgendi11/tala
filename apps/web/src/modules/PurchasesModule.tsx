@@ -15,11 +15,12 @@ import { formatLocalizedDate, formatStatusLabel } from '../utils/i18nFormatters'
 
 interface ApiPOItem {
   id: string;
-  variantId: string;
+  variantId: string | null;
+  customItemName?: string | null;
   orderedQty: number;
   receivedQty: number;
   unitCost: string | number;
-  variant: { sku: string; product: { name: string; nameAr: string } };
+  variant?: { sku: string; product: { name: string; nameAr: string } } | null;
 }
 
 interface ApiPurchaseOrder {
@@ -89,9 +90,11 @@ export const PurchasesModule: React.FC = () => {
   const [createOpen, setCreateOpen] = useState(false);
   const [editingPO, setEditingPO] = useState<ApiPurchaseOrder | null>(null);
   const [supplierId, setSupplierId] = useState('');
+  const [itemMode, setItemMode] = useState<'catalog' | 'manual'>('catalog');
   const [variantId, setVariantId] = useState('');
-  const [orderedQty, setOrderedQty] = useState('10');
-  const [unitCost, setUnitCost] = useState('');
+  const [customItemName, setCustomItemName] = useState('');
+  const [orderedQty, setOrderedQty] = useState('1');
+  const [lineTotal, setLineTotal] = useState('');
   const [paymentType, setPaymentType] = useState<'CASH' | 'CREDIT'>('CREDIT');
   const [poPaymentSource, setPoPaymentSource] = useState<'CASH' | 'BANK'>('CASH');
   const [formErr, setFormErr] = useState<string | null>(null);
@@ -152,7 +155,6 @@ export const PurchasesModule: React.FC = () => {
       if (!supplierId && supRes.items[0]) setSupplierId(supRes.items[0].id);
       if (!variantId && prodRes.items[0]?.variants[0]) {
         setVariantId(prodRes.items[0].variants[0].id);
-        setUnitCost(String(prodRes.items[0].purchaseCost));
       }
     } catch (err) {
       setApiError(err instanceof ApiError ? err.message : 'Failed to load purchases');
@@ -189,21 +191,19 @@ export const PurchasesModule: React.FC = () => {
 
   const handleVariantChange = (nextVariantId: string) => {
     setVariantId(nextVariantId);
-    const matchedProduct = products.find((p) => p.variants.some((v) => v.id === nextVariantId));
-    if (matchedProduct) {
-      setUnitCost(String(matchedProduct.purchaseCost));
-    }
   };
 
   const openCreatePO = () => {
     setEditingPO(null);
     setPaymentType('CREDIT');
     setPoPaymentSource('CASH');
-    setOrderedQty('10');
+    setItemMode('catalog');
+    setCustomItemName('');
+    setOrderedQty('1');
+    setLineTotal('');
     if (suppliers[0]) setSupplierId((prev) => prev || suppliers[0].id);
     if (products[0]?.variants[0]) {
       setVariantId((prev) => prev || products[0].variants[0].id);
-      setUnitCost((prev) => prev || String(products[0].purchaseCost));
     }
     setFormErr(null);
     setCreateOpen(true);
@@ -215,9 +215,17 @@ export const PurchasesModule: React.FC = () => {
     setPaymentType(po.paymentType ?? 'CREDIT');
     setPoPaymentSource(po.paymentSource ?? 'CASH');
     if (po.items.length === 1) {
-      setVariantId(po.items[0].variantId);
-      setOrderedQty(String(po.items[0].orderedQty));
-      setUnitCost(String(Number(po.items[0].unitCost)));
+      const first = po.items[0];
+      if (!first.variantId && first.customItemName) {
+        setItemMode('manual');
+        setCustomItemName(first.customItemName);
+      } else {
+        setItemMode('catalog');
+        setVariantId(first.variantId ?? '');
+        setCustomItemName('');
+      }
+      setOrderedQty(String(first.orderedQty));
+      setLineTotal(String(Number(po.totalCost)));
     }
     setFormErr(null);
     setCreateOpen(true);
@@ -226,6 +234,35 @@ export const PurchasesModule: React.FC = () => {
   const handleCreatePO = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormErr(null);
+
+    if ((!editingPO || editingPO.items.length <= 1) && itemMode === 'manual' && !customItemName.trim()) {
+      setFormErr(lang === 'ar' ? 'يرجى كتابة اسم الصنف' : 'Please enter the item name');
+      return;
+    }
+    if ((!editingPO || editingPO.items.length <= 1) && itemMode === 'catalog' && !variantId) {
+      setFormErr(lang === 'ar' ? 'يرجى اختيار الصنف من القائمة' : 'Please select a product from the list');
+      return;
+    }
+
+    const parsedQty = Number(orderedQty);
+    const parsedTotal = Number(lineTotal);
+    if ((!editingPO || editingPO.items.length <= 1) && (Number.isNaN(parsedQty) || parsedQty < 1)) {
+      setFormErr(lang === 'ar' ? 'يرجى إدخال عدد أصناف صحيح (1 فأكثر)' : 'Please enter a valid quantity (1 or more)');
+      return;
+    }
+    if ((!editingPO || editingPO.items.length <= 1) && (lineTotal.trim() === '' || Number.isNaN(parsedTotal) || parsedTotal < 0)) {
+      setFormErr(lang === 'ar' ? 'يرجى إدخال الإجمالي' : 'Please enter a valid total amount');
+      return;
+    }
+
+    const itemPayload = {
+      ...(itemMode === 'manual'
+        ? { customItemName: customItemName.trim() }
+        : { variantId }),
+      orderedQty: parsedQty,
+      lineTotal: parsedTotal,
+    };
+
     try {
       if (editingPO) {
         const body: Record<string, unknown> = {
@@ -234,13 +271,7 @@ export const PurchasesModule: React.FC = () => {
           ...(paymentType === 'CASH' ? { paymentSource: poPaymentSource } : {}),
         };
         if (editingPO.items.length <= 1) {
-          body.items = [
-            {
-              variantId,
-              orderedQty: Number(orderedQty),
-              unitCost: Number(unitCost),
-            },
-          ];
+          body.items = [itemPayload];
         }
         await apiRequest(`/v1/purchases/${editingPO.id}`, {
           method: 'PATCH',
@@ -253,13 +284,7 @@ export const PurchasesModule: React.FC = () => {
             supplierId,
             paymentType,
             ...(paymentType === 'CASH' ? { paymentSource: poPaymentSource } : {}),
-            items: [
-              {
-                variantId,
-                orderedQty: Number(orderedQty),
-                unitCost: Number(unitCost),
-              },
-            ],
+            items: [itemPayload],
           }),
         });
       }
@@ -279,8 +304,12 @@ export const PurchasesModule: React.FC = () => {
           const remaining = Math.max(0, item.orderedQty - item.receivedQty);
           return {
             purchaseOrderItemId: item.id,
-            sku: item.variant.sku,
-            label: lang === 'ar' ? item.variant.product.nameAr : item.variant.product.name,
+            sku: item.variant?.sku ?? (lang === 'ar' ? 'يدوي' : 'Manual'),
+            label: item.variant
+              ? lang === 'ar'
+                ? item.variant.product.nameAr
+                : item.variant.product.name
+              : item.customItemName || '—',
             remaining,
             acceptedQty: String(remaining),
             damagedQty: '0',
@@ -794,15 +823,60 @@ export const PurchasesModule: React.FC = () => {
           </div>
           {(!editingPO || editingPO.items.length <= 1) && (
             <>
-              <Select
-                label={t.products.name}
-                value={variantId}
-                onChange={(e) => handleVariantChange(e.target.value)}
-                options={allVariants.map((v) => ({ value: v.id, label: v.label }))}
-              />
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={itemMode === 'catalog' ? 'primary' : 'glass'}
+                    onClick={() => setItemMode('catalog')}
+                  >
+                    {lang === 'ar' ? 'اختيار من القائمة' : 'Select from list'}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={itemMode === 'manual' ? 'primary' : 'glass'}
+                    onClick={() => setItemMode('manual')}
+                  >
+                    {lang === 'ar' ? 'كتابة الصنف يدوياً' : 'Manual item entry'}
+                  </Button>
+                </div>
+                {itemMode === 'catalog' ? (
+                  <Select
+                    label={t.products.name}
+                    value={variantId}
+                    onChange={(e) => handleVariantChange(e.target.value)}
+                    options={allVariants.map((v) => ({ value: v.id, label: v.label }))}
+                  />
+                ) : (
+                  <Input
+                    label={lang === 'ar' ? 'اسم الصنف (يدوي)' : 'Item Name (Manual)'}
+                    placeholder={lang === 'ar' ? 'اكتب اسم الصنف هنا...' : 'Type item name...'}
+                    value={customItemName}
+                    onChange={(e) => setCustomItemName(e.target.value)}
+                    required
+                  />
+                )}
+              </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-                <Input label={t.purchases.itemsCount} type="number" min={1} value={orderedQty} onChange={(e) => setOrderedQty(e.target.value)} />
-                <Input label={t.products.cost} type="number" min={0} step="0.01" value={unitCost} onChange={(e) => setUnitCost(e.target.value)} />
+                <Input
+                  label={t.purchases.itemsCount}
+                  type="number"
+                  min={1}
+                  value={orderedQty}
+                  onChange={(e) => setOrderedQty(e.target.value)}
+                  required
+                />
+                <Input
+                  label={lang === 'ar' ? 'الإجمالي' : 'Total'}
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  value={lineTotal}
+                  onChange={(e) => setLineTotal(e.target.value)}
+                  required
+                />
               </div>
             </>
           )}

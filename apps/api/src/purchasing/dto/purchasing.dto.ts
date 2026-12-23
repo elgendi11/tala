@@ -19,14 +19,22 @@ import {
   IsString,
   IsUUID,
   Max,
+  MaxLength,
   Min,
   ValidateNested,
 } from 'class-validator';
 
 export class PurchaseOrderItemDto {
-  @ApiProperty()
+  @ApiPropertyOptional()
+  @IsOptional()
   @IsUUID()
-  variantId!: string;
+  variantId?: string;
+
+  @ApiPropertyOptional({ example: 'علب هدايا فاخرة' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  customItemName?: string;
 
   @ApiProperty({ example: 100 })
   @Type(() => Number)
@@ -34,11 +42,19 @@ export class PurchaseOrderItemDto {
   @Min(1)
   orderedQty!: number;
 
-  @ApiProperty({ example: 1000 })
+  @ApiPropertyOptional({ example: 1000 })
+  @IsOptional()
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 4 })
   @Min(0)
-  unitCost!: number;
+  unitCost?: number;
+
+  @ApiPropertyOptional({ example: 200, description: 'Direct line total (decoupled from orderedQty)' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  lineTotal?: number;
 
   @ApiPropertyOptional({ default: 0 })
   @IsOptional()

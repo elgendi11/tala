@@ -123,7 +123,7 @@ export class GoodsReceiptsService {
 
       const receiptItemsToCreate: {
         purchaseOrderItemId: string;
-        variantId: string;
+        variantId: string | null;
         receivedQty: number;
         acceptedQty: number;
         damagedQty: number;
@@ -163,18 +163,19 @@ export class GoodsReceiptsService {
         }
 
         // Lock BEFORE reading InventoryBalance so concurrent receipts see latest MWAC & qty
-        if (line.acceptedQty > 0 || line.damagedQty > 0) {
+        const itemVariantId = line.poItem.variantId;
+        if (itemVariantId && (line.acceptedQty > 0 || line.damagedQty > 0)) {
           if (typeof tx.$queryRaw === 'function') {
             await tx.$queryRaw`
               SELECT "id" FROM "inventory_balances"
-              WHERE "storeId" = ${actor.storeId}::uuid AND "variantId" = ${line.poItem.variantId}::uuid
+              WHERE "storeId" = ${actor.storeId}::uuid AND "variantId" = ${itemVariantId}::uuid
               FOR UPDATE
             `;
           }
 
           let balance = await tx.inventoryBalance.findUnique({
             where: {
-              storeId_variantId: { storeId: actor.storeId, variantId: line.poItem.variantId },
+              storeId_variantId: { storeId: actor.storeId, variantId: itemVariantId },
             },
           });
 
@@ -182,7 +183,7 @@ export class GoodsReceiptsService {
             balance = await tx.inventoryBalance.create({
               data: {
                 storeId: actor.storeId,
-                variantId: line.poItem.variantId,
+                variantId: itemVariantId,
                 quantity: 0,
                 averageCost: landedUnitCost,
               },
@@ -214,7 +215,7 @@ export class GoodsReceiptsService {
             await tx.inventoryMovement.create({
               data: {
                 storeId: actor.storeId,
-                variantId: line.poItem.variantId,
+                variantId: itemVariantId,
                 responsibleUserId: actor.id,
                 type: InventoryMovementType.PURCHASE_RECEIPT,
                 quantityDelta: line.acceptedQty,
@@ -232,7 +233,7 @@ export class GoodsReceiptsService {
             await tx.inventoryMovement.create({
               data: {
                 storeId: actor.storeId,
-                variantId: line.poItem.variantId,
+                variantId: itemVariantId,
                 responsibleUserId: actor.id,
                 type: InventoryMovementType.DAMAGE,
                 quantityDelta: line.damagedQty,

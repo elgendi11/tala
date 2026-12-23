@@ -31,7 +31,22 @@ function computeOrderTotals(
 ) {
   let subtotal = 0;
   for (const item of items) {
-    const lineGross = item.orderedQty * item.unitCost;
+    const hasVariant = Boolean(item.variantId);
+    const hasManualName = Boolean(item.customItemName?.trim());
+    if (!hasVariant && !hasManualName) {
+      throw new BadRequestException(
+        'Each purchase order item must select a product or enter a manual item name'
+      );
+    }
+    if (item.lineTotal === undefined && item.unitCost === undefined) {
+      throw new BadRequestException(
+        'Each purchase order item must specify either lineTotal or unitCost'
+      );
+    }
+    const lineGross =
+      item.lineTotal !== undefined
+        ? roundMoney(item.lineTotal)
+        : item.orderedQty * (item.unitCost ?? 0);
     const lineNet = Math.max(0, lineGross - (item.discountAmount ?? 0));
     subtotal = roundMoney(subtotal + lineNet);
   }
@@ -40,18 +55,28 @@ function computeOrderTotals(
 
   const totalUnits = items.reduce((s, i) => s + i.orderedQty, 0);
   const itemsWithLanded = items.map((item) => {
-    const lineGross = item.orderedQty * item.unitCost;
+    const lineGross =
+      item.lineTotal !== undefined
+        ? roundMoney(item.lineTotal)
+        : item.orderedQty * (item.unitCost ?? 0);
     const lineNet = Math.max(0, lineGross - (item.discountAmount ?? 0));
-    const baseUnit = roundCost(lineNet / item.orderedQty);
+    const baseUnit =
+      item.orderedQty > 0 ? roundCost(lineNet / item.orderedQty) : roundCost(lineNet);
     const shareRatio = subtotal > 0 ? lineNet / subtotal : 1 / items.length;
     const allocatedExtra = roundMoney((additionalCharges - discountTotal) * shareRatio);
     const landedUnitCost =
       totalUnits > 0 ? roundCost(Math.max(0, baseUnit + allocatedExtra / item.orderedQty)) : baseUnit;
 
     return {
-      variantId: item.variantId,
+      variantId: item.variantId ?? null,
+      customItemName: item.customItemName?.trim() || null,
       orderedQty: item.orderedQty,
-      unitCost: roundCost(item.unitCost),
+      unitCost:
+        item.lineTotal !== undefined
+          ? item.orderedQty > 0
+            ? roundCost(lineGross / item.orderedQty)
+            : roundCost(lineGross)
+          : roundCost(item.unitCost ?? 0),
       discountAmount: roundMoney(item.discountAmount ?? 0),
       landedUnitCost,
     };
@@ -222,7 +247,8 @@ export class PurchasesService {
     const itemsInput: PurchaseOrderItemDto[] =
       dto.items ??
       existing.items.map((i) => ({
-        variantId: i.variantId,
+        variantId: i.variantId ?? undefined,
+        customItemName: i.customItemName ?? undefined,
         orderedQty: i.orderedQty,
         unitCost: Number(i.unitCost),
         discountAmount: Number(i.discountAmount),

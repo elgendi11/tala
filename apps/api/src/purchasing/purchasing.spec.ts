@@ -1513,4 +1513,42 @@ describe('Phase E: Supplier & Procurement Acceptance Scenario', () => {
       .set('Authorization', `Bearer ${adminToken}`)
       .expect(404);
   });
+
+  it('21. Purchase Order supports manual item name (without catalog variant) and direct lineTotal decoupled from orderedQty', async () => {
+    const manualPo = await request(app.getHttpServer())
+      .post('/api/v1/purchases')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        supplierId,
+        paymentType: 'CREDIT',
+        items: [
+          {
+            customItemName: 'علب هدايا مخصصة',
+            orderedQty: 10,
+            lineTotal: 200,
+          },
+        ],
+      })
+      .expect(201);
+
+    expect(Number(manualPo.body.totalCost)).toBe(200);
+    expect(manualPo.body.items[0].variantId).toBeNull();
+    expect(manualPo.body.items[0].customItemName).toBe('علب هدايا مخصصة');
+    expect(manualPo.body.items[0].orderedQty).toBe(10);
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/purchases/${manualPo.body.id}/approve`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+
+    const gr = await request(app.getHttpServer())
+      .post('/api/v1/goods-receipts')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        purchaseOrderId: manualPo.body.id,
+        items: [{ purchaseOrderItemId: manualPo.body.items[0].id, acceptedQty: 10 }],
+      })
+      .expect(201);
+    expect(gr.body.receiptNumber).toMatch(/^GRN-/);
+  });
 });
