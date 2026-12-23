@@ -238,6 +238,121 @@ class TalaApiService {
     await _patch('/v1/offers/$offerId/end', {});
   }
 
+  static const Set<String> _updateProductAllowedKeys = {
+    'name',
+    'nameAr',
+    'categoryId',
+    'brandId',
+    'gender',
+    'description',
+    'purchaseCost',
+    'sellingPrice',
+    'minSellingPrice',
+    'reorderPoint',
+    'taxRate',
+    'isTaxable',
+    'isActive',
+    'imageUrl',
+  };
+
+  static const Set<String> _updateVariantAllowedKeys = {
+    'sku',
+    'barcode',
+    'variantName',
+    'variantNameAr',
+    'color',
+    'size',
+    'material',
+    'model',
+    'purchaseCost',
+    'sellingPrice',
+    'minSellingPrice',
+    'reorderPoint',
+    'isActive',
+    'imageUrl',
+  };
+
+  static const Set<String> _moneyKeys = {
+    'purchaseCost',
+    'sellingPrice',
+    'minSellingPrice',
+  };
+
+  static const Set<String> _nonEmptyStringKeys = {
+    'name',
+    'nameAr',
+    'sku',
+    'barcode',
+    'variantName',
+    'variantNameAr',
+  };
+
+  Map<String, dynamic> _sanitizeDtoPayload(
+    Map<String, dynamic> payload,
+    Set<String> allowedKeys,
+  ) {
+    final sanitized = <String, dynamic>{};
+    for (final entry in payload.entries) {
+      final key = entry.key;
+      final value = entry.value;
+      if (!allowedKeys.contains(key) || value == null) continue;
+
+      if (_moneyKeys.contains(key)) {
+        final numVal = value is num ? value.toDouble() : double.tryParse('$value');
+        if (numVal != null) {
+          sanitized[key] = (numVal * 100).roundToDouble() / 100;
+        }
+        continue;
+      }
+
+      if (key == 'reorderPoint') {
+        final intVal = value is num ? value.round() : int.tryParse('$value');
+        if (intVal != null) {
+          sanitized[key] = intVal;
+        }
+        continue;
+      }
+
+      if (_nonEmptyStringKeys.contains(key)) {
+        final trimmed = value.toString().trim();
+        if (trimmed.isNotEmpty) {
+          sanitized[key] = trimmed;
+        }
+        continue;
+      }
+
+      sanitized[key] = value is String ? value.trim() : value;
+    }
+    return sanitized;
+  }
+
+  /// Fetch full product details (including variants and active offers).
+  Future<Map<String, dynamic>> getProduct(String productId) async {
+    final data = await _get('/v1/products/$productId');
+    return Map<String, dynamic>.from(data as Map);
+  }
+
+  /// Update product metadata and base pricing (synced across Product, ProductVariant, and ProductPrice).
+  Future<Map<String, dynamic>> updateProduct(
+    String productId,
+    Map<String, dynamic> payload,
+  ) async {
+    final sanitized = _sanitizeDtoPayload(payload, _updateProductAllowedKeys);
+    final data = await _patch('/v1/products/$productId', sanitized);
+    return Map<String, dynamic>.from(data as Map);
+  }
+
+  /// Update variant-level fields and pricing.
+  Future<Map<String, dynamic>> updateProductVariant(
+    String productId,
+    String variantId,
+    Map<String, dynamic> payload,
+  ) async {
+    final sanitized = _sanitizeDtoPayload(payload, _updateVariantAllowedKeys);
+    final data = await _patch('/v1/products/$productId/variants/$variantId', sanitized);
+    return Map<String, dynamic>.from(data as Map);
+  }
+
   dynamic _decodeJson(http.Response res) {
     dynamic body;
     try {

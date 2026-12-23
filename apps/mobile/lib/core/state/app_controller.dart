@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show debugPrint, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -27,16 +27,17 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
   static const _kCacheInventoryVal = 'tala_cache_inventory_val';
   static const _kCacheUpdatedAt = 'tala_cache_updated_at';
 
-  // Override at build time: --dart-define=TALA_SERVER_URL=https://erp.yourdomain.com
-  // NOTE: 10.0.2.2 only works inside the Android emulator, never on a real phone.
+  // Production server URL — override at build time with --dart-define=TALA_SERVER_URL=...
+  static const String productionServerUrl = 'https://erp-talastore.shop';
+
   static const String _builtInUrl = String.fromEnvironment(
     'TALA_SERVER_URL',
-    defaultValue: 'https://roots-chart-mile-circumstances.trycloudflare.com',
+    defaultValue: productionServerUrl,
   );
 
-  // Priority zero-config fallbacks (Public HTTPS Tunnel + Bonjour .local + known LAN hosts).
+  // Priority zero-config fallbacks (Production domain first, then LAN hosts).
   static const List<String> _builtinCandidates = [
-    'https://roots-chart-mile-circumstances.trycloudflare.com',
+    productionServerUrl,
     'https://Mahmouds-MacBook-Pro.local:8443',
     'https://10.10.3.120:8443',
     'https://192.168.1.6:8443',
@@ -44,10 +45,15 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
 
   static String get _defaultBaseUrl => kIsWeb ? Uri.base.origin : _builtInUrl;
 
-  /// Drops stale emulator-only URLs (10.0.2.2) that older builds persisted.
+  static bool _isStaleUrl(String url) {
+    final lower = url.toLowerCase();
+    return lower.contains('10.0.2.2') || lower.contains('trycloudflare.com');
+  }
+
+  /// Migrates stale emulator (10.0.2.2) or retired trycloudflare.com URLs to production.
   static String _sanitizeSavedUrl(String? saved) {
     if (saved == null || saved.trim().isEmpty) return _defaultBaseUrl;
-    if (saved.contains('10.0.2.2')) return _defaultBaseUrl;
+    if (_isStaleUrl(saved)) return _defaultBaseUrl;
     final normalized = normalizeServerUrl(saved);
     return normalized.isEmpty ? _defaultBaseUrl : normalized;
   }
@@ -75,12 +81,24 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
     return roles.contains('OWNER') || roles.contains('SUPER_ADMIN');
   }
 
+  bool get canEditProducts {
+    if (isOwner) return true;
+    final roles = (currentUser?['roles'] as List? ?? []).map((e) => e.toString()).toList();
+    if (roles.contains('STORE_MANAGER') || roles.contains('INVENTORY_MANAGER')) {
+      return true;
+    }
+    final perms = (currentUser?['permissions'] as List? ?? []).map((e) => e.toString()).toList();
+    return perms.contains('products:edit') || perms.contains('products.edit');
+  }
+
   DashboardPeriod period = DashboardPeriod.today;
   bool loadingDashboard = false;
   bool loadingInvoices = false;
   bool loadingInventory = false;
   bool loadingTeam = false;
   String? errorMessage;
+  String? inventoryError;
+  String _lastInventorySearch = '';
 
   Map<String, dynamic>? dashboard;
   List<Map<String, dynamic>> invoices = [];
@@ -110,16 +128,27 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
     }
 
     final prefs = await SharedPreferences.getInstance();
-    serverUrl = kIsWeb
-        ? Uri.base.origin
-        : _sanitizeSavedUrl(prefs.getString(_kServerUrl));
-    savedServerUrls = (prefs.getStringList(_kSavedUrls) ?? [])
+    final rawSavedUrl = prefs.getString(_kServerUrl);
+    serverUrl = kIsWeb ? Uri.base.origin : _sanitizeSavedUrl(rawSavedUrl);
+    final rawSavedList = prefs.getStringList(_kSavedUrls) ?? [];
+    savedServerUrls = rawSavedList
         .map(normalizeServerUrl)
-        .where((u) => u.isNotEmpty && !u.contains('10.0.2.2'))
+        .where((u) => u.isNotEmpty && !_isStaleUrl(u))
         .toSet()
         .toList();
+    if (!kIsWeb && !savedServerUrls.contains(_defaultBaseUrl)) {
+      savedServerUrls = [_defaultBaseUrl, ...savedServerUrls];
+    }
     if (!kIsWeb && !savedServerUrls.contains(serverUrl)) {
       savedServerUrls = [serverUrl, ...savedServerUrls];
+    }
+    if (!kIsWeb) {
+      if (rawSavedUrl != null && _isStaleUrl(rawSavedUrl)) {
+        await prefs.setString(_kServerUrl, serverUrl);
+      }
+      if (rawSavedList.any(_isStaleUrl)) {
+        await prefs.setStringList(_kSavedUrls, savedServerUrls);
+      }
     }
     backgroundAlertsEnabled = prefs.getBool(_kBgEnabled) ?? true;
     await prefs.setString(_kSavedUrlsCsv, savedServerUrls.join('\n'));
@@ -325,6 +354,15 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
     isDiscoveringServer = true;
     notifyListeners();
     try {
+      // Never switch away from the active URL (especially production) when it is healthy.
+      if (await api.checkHealth(serverUrl)) {
+        return serverUrl;
+      }
+      // Prefer production server URL before probing LAN or fallback hosts.
+      if (serverUrl != _defaultBaseUrl && await api.checkHealth(_defaultBaseUrl)) {
+        await updateServerUrl(_defaultBaseUrl);
+        return _defaultBaseUrl;
+      }
       final found = await discoverReachableServer(
         currentUrl: serverUrl,
         savedUrls: savedServerUrls,
@@ -420,6 +458,8 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
     currentUser = null;
     isAuthenticated = false;
     errorMessage = null;
+    inventoryError = null;
+    _lastInventorySearch = '';
     dashboard = null;
     invoices = [];
     inventoryItems = [];
@@ -499,11 +539,20 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
         );
       }
 
-      // Auto-refresh Dashboard, Sales & Inventory immediately (debounced 400ms)
-      _autoRefreshDebounce?.cancel();
-      _autoRefreshDebounce = Timer(const Duration(milliseconds: 400), () {
-        refreshAllSilent();
-      });
+      // Auto-refresh immediately on product/offer catalog changes, and debounce full sync
+      if (event.type == 'PRODUCT_UPDATED' || event.type == 'OFFER_UPDATED') {
+        _autoRefreshDebounce?.cancel();
+        _autoRefreshDebounce = Timer(const Duration(milliseconds: 250), () {
+          refreshInventory(silent: true);
+          refreshDashboard(silent: true);
+        });
+      } else {
+        // Auto-refresh Dashboard, Sales & Inventory immediately (debounced 400ms)
+        _autoRefreshDebounce?.cancel();
+        _autoRefreshDebounce = Timer(const Duration(milliseconds: 400), () {
+          refreshAllSilent();
+        });
+      }
     });
   }
 
@@ -650,27 +699,116 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  Future<void> refreshInventory({String search = '', bool silent = false}) async {
+  Future<void> refreshInventory({String? search, bool silent = false}) async {
+    final effectiveSearch = search ?? _lastInventorySearch;
+    if (search != null) {
+      _lastInventorySearch = search;
+    }
     if (!silent) {
       loadingInventory = true;
+      inventoryError = null;
       notifyListeners();
     }
     try {
-      final res = await api.getInventory(search: search);
+      final res = await api.getInventory(search: effectiveSearch);
       final items = (res['items'] as List? ?? []);
       inventoryItems = items.map((e) => Map<String, dynamic>.from(e as Map)).toList();
       final summary = res['summary'] as Map?;
       inventoryTotalValuation = ((summary?['totalValuation'] ?? 0) as num).toDouble();
-      if (search.trim().isEmpty) {
+      inventoryError = null;
+      if (effectiveSearch.trim().isEmpty) {
         SharedPreferences.getInstance().then((prefs) {
           prefs.setString(_kCacheInventory, jsonEncode(inventoryItems));
           prefs.setDouble(_kCacheInventoryVal, inventoryTotalValuation);
         });
       }
-    } catch (_) {
+    } catch (e) {
+      debugPrint('refreshInventory failed: $e');
+      inventoryError = _formatConnectionError(e);
     } finally {
       loadingInventory = false;
       notifyListeners();
+    }
+  }
+
+  Future<Map<String, dynamic>> getProductDetails(String productId) async {
+    return api.getProduct(productId);
+  }
+
+  Future<String?> updateProduct({
+    required String productId,
+    String? name,
+    String? nameAr,
+    double? sellingPrice,
+    double? purchaseCost,
+    double? minSellingPrice,
+    int? reorderPoint,
+  }) async {
+    try {
+      double? safeMinPrice = minSellingPrice;
+      if (sellingPrice != null && safeMinPrice != null && safeMinPrice > sellingPrice) {
+        safeMinPrice = sellingPrice;
+      }
+
+      final payload = <String, dynamic>{};
+      if (name != null && name.trim().isNotEmpty) payload['name'] = name.trim();
+      if (nameAr != null && nameAr.trim().isNotEmpty) payload['nameAr'] = nameAr.trim();
+      if (sellingPrice != null) payload['sellingPrice'] = sellingPrice;
+      if (purchaseCost != null) payload['purchaseCost'] = purchaseCost;
+      if (safeMinPrice != null) payload['minSellingPrice'] = safeMinPrice;
+      if (reorderPoint != null) payload['reorderPoint'] = reorderPoint;
+
+      await api.updateProduct(productId, payload);
+      await Future.wait([
+        refreshInventory(silent: false),
+        refreshDashboard(silent: true),
+      ]);
+      notifyListeners();
+      return null;
+    } catch (e) {
+      debugPrint('updateProduct failed: $e');
+      return _formatConnectionError(e);
+    }
+  }
+
+  Future<String?> updateProductVariant({
+    required String productId,
+    required String variantId,
+    String? variantName,
+    String? variantNameAr,
+    double? sellingPrice,
+    double? purchaseCost,
+    double? minSellingPrice,
+    int? reorderPoint,
+  }) async {
+    try {
+      double? safeMinPrice = minSellingPrice;
+      if (sellingPrice != null && safeMinPrice != null && safeMinPrice > sellingPrice) {
+        safeMinPrice = sellingPrice;
+      }
+
+      final payload = <String, dynamic>{};
+      if (variantName != null && variantName.trim().isNotEmpty) {
+        payload['variantName'] = variantName.trim();
+      }
+      if (variantNameAr != null && variantNameAr.trim().isNotEmpty) {
+        payload['variantNameAr'] = variantNameAr.trim();
+      }
+      if (sellingPrice != null) payload['sellingPrice'] = sellingPrice;
+      if (purchaseCost != null) payload['purchaseCost'] = purchaseCost;
+      if (safeMinPrice != null) payload['minSellingPrice'] = safeMinPrice;
+      if (reorderPoint != null) payload['reorderPoint'] = reorderPoint;
+
+      await api.updateProductVariant(productId, variantId, payload);
+      await Future.wait([
+        refreshInventory(silent: false),
+        refreshDashboard(silent: true),
+      ]);
+      notifyListeners();
+      return null;
+    } catch (e) {
+      debugPrint('updateProductVariant failed: $e');
+      return _formatConnectionError(e);
     }
   }
 
@@ -689,20 +827,30 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
         durationHours: durationHours,
         title: title,
       );
-      await refreshInventory(silent: true);
+      await Future.wait([
+        refreshInventory(silent: false),
+        refreshDashboard(silent: true),
+      ]);
+      notifyListeners();
       return null;
     } catch (e) {
-      return e.toString();
+      debugPrint('applyProductOffer failed: $e');
+      return _formatConnectionError(e);
     }
   }
 
   Future<String?> endProductOffer(String offerId) async {
     try {
       await api.endOffer(offerId);
-      await refreshInventory(silent: true);
+      await Future.wait([
+        refreshInventory(silent: false),
+        refreshDashboard(silent: true),
+      ]);
+      notifyListeners();
       return null;
     } catch (e) {
-      return e.toString();
+      debugPrint('endProductOffer failed: $e');
+      return _formatConnectionError(e);
     }
   }
 

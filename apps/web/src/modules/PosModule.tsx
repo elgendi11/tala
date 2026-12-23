@@ -17,9 +17,11 @@ import {
   UserPlus,
   UserCheck,
   X,
+  RefreshCw,
 } from 'lucide-react';
 import { useApp, roundMoney } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
+import { useRealtimeSync } from '../hooks/useRealtimeSync';
 import { PageHeader } from '../components/ui/PageHeader';
 import { Input, Select } from '../components/ui/Input';
 import { Button } from '../components/ui/Button';
@@ -100,6 +102,13 @@ interface CompletedInvoiceView {
   total: number;
 }
 
+const POS_SYNC_EVENTS = [
+  'PRODUCT_UPDATED',
+  'OFFER_UPDATED',
+  'STOCK_ADJUSTED',
+  'INVENTORY_UPDATED',
+] as const;
+
 export const PosModule: React.FC = () => {
   const { t, lang, formatMoney, pushNotification, globalSearch, setGlobalSearch } = useApp();
   const { hasPermission } = useAuth();
@@ -149,8 +158,8 @@ export const PosModule: React.FC = () => {
 
   const searchRef = useRef<HTMLInputElement>(null);
 
-  const loadPosData = useCallback(async () => {
-    setLoading(true);
+  const loadPosData = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     setApiError(null);
     try {
       const params = new URLSearchParams();
@@ -166,19 +175,34 @@ export const PosModule: React.FC = () => {
         apiRequest<PosShift | null>('/v1/cash-shifts/current'),
       ]);
       setCatalog(prodRes);
+      setCart((prev) =>
+        prev.length === 0
+          ? prev
+          : prev.map((line) => {
+              const fresh = prodRes.find((p) => p.variantId === line.variant.variantId);
+              return fresh ? { ...line, variant: fresh } : line;
+            })
+      );
       setCategories(catRes);
       setCustomers(custRes.items);
       setCurrentShift(shiftRes);
     } catch (err) {
-      setApiError(err instanceof ApiError ? err.message : 'Failed to load POS terminal data');
+      if (!silent) {
+        setApiError(err instanceof ApiError ? err.message : 'Failed to load POS terminal data');
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [query, categoryId, canViewCustomers]);
 
   useEffect(() => {
-    loadPosData();
+    loadPosData(false);
   }, [loadPosData]);
+
+  useRealtimeSync({
+    events: POS_SYNC_EVENTS,
+    onSync: () => loadPosData(true),
+  });
 
   const addToCart = useCallback((item: PosVariantItem) => {
     if (item.availableQty <= 0) return;
@@ -605,6 +629,16 @@ export const PosModule: React.FC = () => {
                 {saleBanner}
               </Badge>
             )}
+            <Button
+              variant="glass"
+              size="sm"
+              icon={<RefreshCw size={14} />}
+              onClick={() => loadPosData(false)}
+              disabled={loading}
+              aria-label={t.common.refresh}
+            >
+              {t.common.refresh}
+            </Button>
             <Button
               variant={currentShift ? 'glass' : 'danger'}
               size="sm"

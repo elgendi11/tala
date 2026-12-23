@@ -13,6 +13,8 @@ export interface WhatsAppInvoiceInput {
   discount: number;
   vat: number;
   total: number;
+  returnedTotal?: number;
+  netGrandTotal?: number;
   formatMoney: (n: number) => string;
   storeName?: string;
 }
@@ -52,6 +54,8 @@ export const buildWhatsAppInvoiceMessage = (i: WhatsAppInvoiceInput): string => 
         discount: 'الخصم',
         vat: 'الضريبة',
         total: 'الإجمالي',
+        returned: 'مرتجعات الفاتورة',
+        netAfterReturn: 'الصافي بعد المرتجع',
         thanks: 'شكرًا لتسوقكم من تلا 🙏',
       }
     : {
@@ -62,6 +66,8 @@ export const buildWhatsAppInvoiceMessage = (i: WhatsAppInvoiceInput): string => 
         discount: 'Discount',
         vat: 'Tax',
         total: 'Total',
+        returned: 'Invoice Returns',
+        netAfterReturn: 'Net After Return',
         thanks: 'Thank you for shopping with TALA 🙏',
       };
 
@@ -82,6 +88,14 @@ export const buildWhatsAppInvoiceMessage = (i: WhatsAppInvoiceInput): string => 
     ...(i.discount > 0 ? [`${L.discount}: -${i.formatMoney(i.discount)}`] : []),
     ...(i.vat > 0 ? [`${L.vat}: ${i.formatMoney(i.vat)}`] : []),
     `*${L.total}: ${i.formatMoney(i.total)}*`,
+    ...((i.returnedTotal ?? 0) > 0
+      ? [
+          `${L.returned}: -${i.formatMoney(i.returnedTotal ?? 0)}`,
+          `*${L.netAfterReturn}: ${i.formatMoney(
+            i.netGrandTotal ?? Math.max(0, i.total - (i.returnedTotal ?? 0))
+          )}*`,
+        ]
+      : []),
     '',
     L.thanks,
   ].join('\n');

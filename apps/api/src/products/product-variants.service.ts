@@ -3,9 +3,11 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
+import { RealtimeEventsService } from '../realtime/realtime-events.service';
 import { AuthenticatedUser } from '../auth/decorators/current-user.decorator';
 import { CreateProductVariantDto, UpdateProductVariantDto } from './dto/products.dto';
 
@@ -13,7 +15,8 @@ import { CreateProductVariantDto, UpdateProductVariantDto } from './dto/products
 export class ProductVariantsService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly auditService: AuditService
+    private readonly auditService: AuditService,
+    @Optional() private readonly realtimeEvents?: RealtimeEventsService
   ) {}
 
   async createVariant(
@@ -107,14 +110,31 @@ export class ProductVariantsService {
   ) {
     const existing = await this.prisma.productVariant.findFirst({
       where: { id: variantId, productId },
-      include: { product: true, barcodes: true },
+      include: {
+        product: { include: { variants: { select: { id: true } } } },
+        barcodes: true,
+      },
     });
     if (!existing) throw new NotFoundException('Product variant not found');
 
     const nextSelling = dto.sellingPrice ?? Number(existing.sellingPrice ?? existing.product.sellingPrice);
-    const nextMin = dto.minSellingPrice ?? Number(existing.minSellingPrice ?? existing.product.minSellingPrice);
-    if (nextMin > nextSelling) {
-      throw new BadRequestException('Minimum selling price cannot exceed selling price');
+    const existingMin = Number(existing.minSellingPrice ?? existing.product.minSellingPrice);
+    let nextMin: number;
+    let shouldPersistMin = dto.minSellingPrice !== undefined;
+
+    if (dto.minSellingPrice !== undefined) {
+      nextMin = dto.minSellingPrice;
+      if (nextMin > nextSelling) {
+        throw new BadRequestException('Minimum selling price cannot exceed selling price');
+      }
+    } else if (dto.sellingPrice !== undefined && nextSelling < existingMin) {
+      nextMin = nextSelling;
+      shouldPersistMin = true;
+    } else {
+      nextMin = existingMin;
+      if (nextMin > nextSelling) {
+        throw new BadRequestException('Minimum selling price cannot exceed selling price');
+      }
     }
 
     let nextSku: string | undefined;
@@ -145,6 +165,60 @@ export class ProductVariantsService {
         }
       }
 
+      if (dto.imageUrl?.trim() && tx.productImage?.updateMany && tx.productImage?.create) {
+        await tx.productImage.updateMany({
+          where: { productId },
+          data: { isPrimary: false },
+        });
+        await tx.productImage.create({
+          data: { productId, url: dto.imageUrl.trim(), isPrimary: true },
+        });
+      }
+
+      // Always synchronize active ProductPrice row when sellingPrice is edited
+      if (dto.sellingPrice !== undefined) {
+        const nowTs = new Date();
+        const activePrices = tx.productPrice?.findMany
+          ? await tx.productPrice.findMany({
+              where: { variantId, isActive: true },
+              select: { id: true },
+            })
+          : [];
+        if (activePrices.length > 0 && tx.productPrice?.updateMany) {
+          await tx.productPrice.updateMany({
+            where: { variantId, isActive: true },
+            data: { retailPrice: dto.sellingPrice, effectiveAt: nowTs },
+          });
+        } else if (tx.productPrice?.create) {
+          await tx.productPrice.create({
+            data: {
+              variantId,
+              currency: 'EGP',
+              retailPrice: dto.sellingPrice,
+              effectiveAt: nowTs,
+              isActive: true,
+            },
+          });
+        }
+      }
+
+      // For single-variant products, sync shared fields back to parent Product so ProductsModule stays in sync
+      const isSingleVariant = (existing.product.variants?.length ?? 1) <= 1;
+      if (isSingleVariant) {
+        const productSyncData: Record<string, unknown> = {};
+        if (dto.purchaseCost !== undefined) productSyncData.purchaseCost = dto.purchaseCost;
+        if (dto.sellingPrice !== undefined) productSyncData.sellingPrice = dto.sellingPrice;
+        if (shouldPersistMin) productSyncData.minSellingPrice = nextMin;
+        if (dto.reorderPoint !== undefined) productSyncData.reorderPoint = dto.reorderPoint;
+
+        if (Object.keys(productSyncData).length > 0 && tx.product?.update) {
+          await tx.product.update({
+            where: { id: productId },
+            data: productSyncData,
+          });
+        }
+      }
+
       return tx.productVariant.update({
         where: { id: variantId },
         data: {
@@ -157,11 +231,14 @@ export class ProductVariantsService {
           ...(dto.model !== undefined ? { model: dto.model?.trim() } : {}),
           ...(dto.purchaseCost !== undefined ? { purchaseCost: dto.purchaseCost } : {}),
           ...(dto.sellingPrice !== undefined ? { sellingPrice: dto.sellingPrice } : {}),
-          ...(dto.minSellingPrice !== undefined ? { minSellingPrice: dto.minSellingPrice } : {}),
+          ...(shouldPersistMin ? { minSellingPrice: nextMin } : {}),
           ...(dto.reorderPoint !== undefined ? { reorderPoint: dto.reorderPoint } : {}),
           ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
         },
-        include: { barcodes: true, prices: true },
+        include: {
+          barcodes: true,
+          prices: { where: { isActive: true }, orderBy: { effectiveAt: 'desc' } },
+        },
       });
     });
 
@@ -171,8 +248,27 @@ export class ProductVariantsService {
       action: 'PRODUCT_VARIANT_UPDATED',
       entityType: 'ProductVariant',
       entityId: variantId,
-      afterData: { sku: updated.sku },
+      afterData: { sku: updated.sku, sellingPrice: nextSelling },
       ipAddress,
+    });
+
+    this.realtimeEvents?.emit({
+      storeId: actor.storeId,
+      type: 'PRODUCT_UPDATED',
+      title: 'Product Variant Updated',
+      titleAr: 'تم تحديث الصنف',
+      message: `${existing.product.name} (${updated.sku}) — ${nextSelling.toFixed(2)} EGP`,
+      messageAr: `${existing.product.nameAr} (${updated.sku}) — ${nextSelling.toFixed(2)} ج.م`,
+      amount: nextSelling,
+      entityId: updated.id,
+      reference: productId,
+      meta: {
+        productId,
+        variantId: updated.id,
+        name: existing.product.name,
+        nameAr: existing.product.nameAr,
+        sellingPrice: nextSelling,
+      },
     });
 
     return updated;

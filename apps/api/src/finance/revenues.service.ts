@@ -16,6 +16,7 @@ import { Decimal, dMoney } from '../common/decimal.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { AuthenticatedUser } from '../auth/decorators/current-user.decorator';
+import { normalizeDateBounds } from '../reports/dto/reports.dto';
 import {
   CreateManualRevenueDto,
   CreateRevenueCategoryDto,
@@ -157,14 +158,15 @@ export class RevenuesService {
     const limit = query.limit ?? 20;
     const skip = (page - 1) * limit;
 
+    const { fromDate, toDate } = normalizeDateBounds(query.from, query.to);
     const where = {
       storeId: actor.storeId,
       ...(query.sourceType ? { sourceType: query.sourceType } : {}),
-      ...(query.from || query.to
+      ...(fromDate || toDate
         ? {
             recognizedAt: {
-              ...(query.from ? { gte: new Date(query.from) } : {}),
-              ...(query.to ? { lte: new Date(query.to) } : {}),
+              ...(fromDate ? { gte: fromDate } : {}),
+              ...(toDate ? { lte: toDate } : {}),
             },
           }
         : {}),

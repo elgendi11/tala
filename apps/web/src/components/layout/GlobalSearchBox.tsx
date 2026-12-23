@@ -77,6 +77,15 @@ interface SearchProduct {
   name: string;
   nameAr: string;
   sellingPrice: number;
+  originalPrice?: number;
+  activeOffer?: {
+    id: string;
+    title?: string | null;
+    originalPrice: number;
+    offerPrice: number;
+    discountPercent: number | null;
+    endsAt: string;
+  } | null;
   availableQty: number;
 }
 
@@ -636,7 +645,26 @@ export const GlobalSearchBox: React.FC = () => {
                           </div>
                         </div>
                         <div className="gs-item-end">
-                          <span className="gs-amount">{formatMoney(p.sellingPrice)}</span>
+                          {p.activeOffer ? (
+                            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}>
+                              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                                <Badge tone="gold" dot={false}>
+                                  -{Math.round(p.activeOffer.discountPercent ?? 0)}%
+                                </Badge>
+                                <span className="gs-amount" style={{ color: 'var(--gold-primary)' }}>
+                                  {formatMoney(Number(p.activeOffer.offerPrice))}
+                                </span>
+                              </div>
+                              <span
+                                className="tabular-nums"
+                                style={{ fontSize: 11, color: 'var(--text-muted)', textDecoration: 'line-through' }}
+                              >
+                                {formatMoney(Number(p.activeOffer.originalPrice ?? p.originalPrice ?? p.sellingPrice))}
+                              </span>
+                            </div>
+                          ) : (
+                            <span className="gs-amount">{formatMoney(Number(p.sellingPrice))}</span>
+                          )}
                         </div>
                       </div>
                     );

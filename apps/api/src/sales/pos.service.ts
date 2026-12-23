@@ -6,7 +6,7 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
-import { CashMovementType, InvoiceStatus, ShiftStatus } from '@prisma/client';
+import { CashMovementType, FinancialChannel, InvoiceStatus, ShiftStatus } from '@prisma/client';
 import { Decimal, dMoney } from '../common/decimal.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
@@ -51,7 +51,7 @@ export class PosService {
       include: {
         product: { include: { category: true, brand: true, images: true } },
         barcodes: true,
-        prices: { where: { isActive: true }, take: 1 },
+        prices: { where: { isActive: true }, orderBy: { effectiveAt: 'desc' }, take: 1 },
         inventoryBalances: { where: { storeId: actor.storeId } },
       },
     });
@@ -234,7 +234,7 @@ export class PosService {
           where: { id: item.variantId },
           include: {
             product: true,
-            prices: { where: { isActive: true }, take: 1 },
+            prices: { where: { isActive: true }, orderBy: { effectiveAt: 'desc' }, take: 1 },
           },
         });
         if (!variant || !variant.isActive || variant.product.isArchived) {
@@ -357,6 +357,7 @@ export class PosService {
       let paymentSum = new Decimal(0);
       const resolvedPayments: {
         paymentMethodId: string;
+        code: string;
         isPhysicalCash: boolean;
         amount: Decimal;
         reference?: string;
@@ -375,6 +376,7 @@ export class PosService {
         paymentSum = paymentSum.plus(amt);
         resolvedPayments.push({
           paymentMethodId: pm.id,
+          code: pm.code,
           isPhysicalCash: pm.isPhysicalCash,
           amount: amt,
           reference: p.reference?.trim(),
@@ -464,12 +466,30 @@ export class PosService {
       }
 
       // 9. Revenue recognition entry (separate from payment collection!)
+      const uniquePaymentCodes = Array.from(new Set(resolvedPayments.map((rp) => rp.code)));
+      const revenuePaymentCode =
+        uniquePaymentCodes.length === 1 ? uniquePaymentCodes[0] : 'SPLIT';
+      const allCash = resolvedPayments.every((rp) => rp.isPhysicalCash);
+      const allNonCash = resolvedPayments.every((rp) => !rp.isPhysicalCash);
+      const revenueChannel = allCash
+        ? FinancialChannel.CASH
+        : allNonCash
+        ? FinancialChannel.BANK
+        : null;
+
       const netRevenue = dMoney(subtotal.minus(discountTotal));
       await tx.revenueEntry.create({
         data: {
           storeId: actor.storeId,
+          customerId: dto.customerId ?? null,
+          createdById: actor.id,
+          approvedById: actor.id,
+          cashShiftId: shift.id,
           sourceType: 'SALES_INVOICE',
           sourceId: createdInvoice.id,
+          referenceNumber: invoiceNumber,
+          paymentMethodCode: revenuePaymentCode,
+          channel: revenueChannel,
           netAmount: netRevenue.toNumber(),
           taxAmount: taxTotal.toNumber(),
           grossAmount: grandTotal.toNumber(),

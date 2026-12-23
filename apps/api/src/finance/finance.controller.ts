@@ -242,6 +242,18 @@ export class FinanceController {
     return this.revenuesService.updateCategory(id, dto, actor, req.ip);
   }
 
+  @Get('revenues/summary')
+  @RequirePermissions('revenue.view')
+  @ApiOperation({
+    summary: 'Get reconciled revenue KPI summary (POS gross/net sales, returns, tax, and other operating revenue)',
+  })
+  getRevenuesSummary(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Query() query: FinancialReportQueryDto
+  ) {
+    return this.reportsService.getRevenuesSummary(actor, query);
+  }
+
   @Get('revenues')
   @RequirePermissions('revenue.view')
   @ApiOperation({ summary: 'List recognized revenue entries (POS + manual)' })

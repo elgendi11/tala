@@ -61,7 +61,10 @@ Future<String?> _probeFirstHealthy(List<String> urls, Duration timeout) async {
   final seen = <String>{};
   for (final raw in urls) {
     final norm = normalizeServerUrl(raw);
-    if (norm.isEmpty || norm.contains('10.0.2.2')) continue;
+    final lower = norm.toLowerCase();
+    if (norm.isEmpty || lower.contains('10.0.2.2') || lower.contains('trycloudflare.com')) {
+      continue;
+    }
     if (seen.add(norm)) unique.add(norm);
   }
   if (unique.isEmpty) return null;

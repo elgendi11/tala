@@ -28,6 +28,8 @@ export interface InvoiceDocumentData {
   discount: number;
   vat: number;
   total: number;
+  returnedTotal?: number;
+  netGrandTotal?: number;
 }
 
 interface InvoiceDocumentProps {
@@ -186,6 +188,26 @@ export const InvoiceDocument: React.FC<InvoiceDocumentProps> = ({
               الإجمالي<small>Total</small>
             </span>
           </div>
+          {(data.returnedTotal ?? 0) > 0 && (
+            <>
+              <div className="inv-totals-row inv-totals-row--return">
+                <span className="inv-totals-val tabular-nums">- {formatMoney(data.returnedTotal ?? 0)}</span>
+                <span className="inv-totals-lbl">
+                  {lang === 'ar' ? 'مرتجعات الفاتورة' : 'Invoice Returns'}
+                </span>
+              </div>
+              <div className="inv-totals-row inv-totals-row--net">
+                <span className="inv-totals-val tabular-nums">
+                  {formatMoney(
+                    data.netGrandTotal ?? Math.max(0, data.total - (data.returnedTotal ?? 0))
+                  )}
+                </span>
+                <span className="inv-totals-lbl">
+                  {lang === 'ar' ? 'الصافي بعد المرتجع' : 'Net After Return'}
+                </span>
+              </div>
+            </>
+          )}
         </div>
         <div className="inv-vline inv-vline--tall" />
         <div className="inv-thanks">

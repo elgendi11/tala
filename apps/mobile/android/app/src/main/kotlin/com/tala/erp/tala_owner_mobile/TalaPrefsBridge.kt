@@ -17,17 +17,26 @@ object TalaPrefsBridge {
 
     private const val KEY_SEEN_IDS = "tala_seen_event_ids_json"
     private const val MAX_SEEN_IDS = 150
+    private const val PRODUCTION_SERVER_URL = "https://erp-talastore.shop"
 
     val tokenLock = Any()
     private val seenLock = Any()
 
+    private fun isStaleServerUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains("10.0.2.2") || lower.contains("trycloudflare.com")
+    }
+
     fun getServerUrl(context: Context): String {
         val prefs = context.getSharedPreferences(FLUTTER_PREFS, Context.MODE_PRIVATE)
         val raw = prefs.getString(KEY_SERVER_URL, null)?.trim().orEmpty()
-        if (raw.isNotEmpty() && !raw.contains("10.0.2.2")) {
+        if (raw.isNotEmpty() && !isStaleServerUrl(raw)) {
             return normalizeUrl(raw)
         }
-        return "https://roots-chart-mile-circumstances.trycloudflare.com"
+        if (raw.isNotEmpty() && isStaleServerUrl(raw)) {
+            setServerUrl(context, PRODUCTION_SERVER_URL)
+        }
+        return PRODUCTION_SERVER_URL
     }
 
     fun setServerUrl(context: Context, url: String) {
@@ -46,22 +55,26 @@ object TalaPrefsBridge {
         val prefs = context.getSharedPreferences(FLUTTER_PREFS, Context.MODE_PRIVATE)
         val list = mutableListOf<String>()
         val active = prefs.getString(KEY_SERVER_URL, null)
-        if (!active.isNullOrBlank()) list.add(normalizeUrl(active))
+        if (!active.isNullOrBlank() && !isStaleServerUrl(active)) {
+            list.add(normalizeUrl(active))
+        }
+
+        list.add(PRODUCTION_SERVER_URL)
 
         val csv = prefs.getString(KEY_SERVER_URLS_CSV, null).orEmpty()
         csv.split("\n")
             .map { normalizeUrl(it) }
-            .filter { it.isNotEmpty() }
+            .filter { it.isNotEmpty() && !isStaleServerUrl(it) }
             .forEach { list.add(it) }
 
         listOf(
-            "https://roots-chart-mile-circumstances.trycloudflare.com",
+            PRODUCTION_SERVER_URL,
             "https://Mahmouds-MacBook-Pro.local:8443",
             "https://10.10.3.120:8443",
             "https://192.168.1.6:8443"
         ).forEach { list.add(it) }
 
-        return list.filter { it.isNotEmpty() && !it.contains("10.0.2.2") }.distinct()
+        return list.filter { it.isNotEmpty() && !isStaleServerUrl(it) }.distinct()
     }
 
     fun getAccessToken(context: Context): String? {

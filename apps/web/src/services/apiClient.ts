@@ -54,6 +54,11 @@ export function getApiBase(): string {
   return API_BASE;
 }
 
+export async function ensureFreshAccessToken(): Promise<string | null> {
+  const refreshed = await refreshAccessToken();
+  return refreshed ? accessTokenStore : null;
+}
+
 export function setSessionExpiredHandler(cb: () => void): void {
   onSessionExpiredCallback = cb;
 }

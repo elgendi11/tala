@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Boxes, Vault, AlertTriangle, SlidersHorizontal, PackagePlus } from 'lucide-react';
+import { Boxes, Vault, AlertTriangle, SlidersHorizontal, PackagePlus, RefreshCw } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
+import { useRealtimeSync } from '../hooks/useRealtimeSync';
 import { PageHeader } from '../components/ui/PageHeader';
 import { KpiCard } from '../components/ui/KpiCard';
 import { SearchFilterBar } from '../components/ui/SearchFilterBar';
@@ -12,6 +13,15 @@ import { Modal } from '../components/ui/Modal';
 import { Input, Select } from '../components/ui/Input';
 import { apiRequest, ApiError } from '../services/apiClient';
 
+interface ApiInventoryOffer {
+  id: string;
+  title?: string | null;
+  originalPrice: number;
+  offerPrice: number;
+  discountPercent: number | null;
+  endsAt: string;
+}
+
 interface ApiInventoryRow {
   id: string;
   variantId: string;
@@ -21,16 +31,44 @@ interface ApiInventoryRow {
   quarantinedQty: number;
   averageCost: number;
   valuation: number;
+  sellingPrice?: number;
+  originalPrice?: number;
+  activeOffer?: ApiInventoryOffer | null;
   isLowStock: boolean;
   recommendedReorderQty: number;
   variant: {
     sku: string;
     reorderPoint: number;
+    sellingPrice?: string | number | null;
+    prices?: { retailPrice: string | number }[];
     product: {
       name: string;
       nameAr: string;
+      sellingPrice?: string | number;
     };
   };
+}
+
+const INVENTORY_SYNC_EVENTS = [
+  'PRODUCT_UPDATED',
+  'OFFER_UPDATED',
+  'SALE_CREATED',
+  'SALE_COMPLETED',
+  'SALE_RETURNED',
+  'STOCK_ADJUSTED',
+  'INVENTORY_UPDATED',
+  'GOODS_RECEIVED',
+] as const;
+
+function resolveInventorySellingPrice(row: ApiInventoryRow): number {
+  const raw =
+    row.sellingPrice ??
+    row.variant.prices?.[0]?.retailPrice ??
+    row.variant.sellingPrice ??
+    row.variant.product.sellingPrice ??
+    0;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 export const InventoryModule: React.FC = () => {
@@ -63,8 +101,8 @@ export const InventoryModule: React.FC = () => {
     }
   }, [globalSearch, setGlobalSearch]);
 
-  const loadInventory = useCallback(async () => {
-    setLoading(true);
+  const loadInventory = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     setApiError(null);
     try {
       const params = new URLSearchParams({ limit: '100' });
@@ -76,15 +114,22 @@ export const InventoryModule: React.FC = () => {
       setRows(res.items);
       setTotalValuation(res.summary.totalValuation);
     } catch (err) {
-      setApiError(err instanceof ApiError ? err.message : 'Failed to load inventory balances');
+      if (!silent) {
+        setApiError(err instanceof ApiError ? err.message : 'Failed to load inventory balances');
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [search]);
 
   useEffect(() => {
-    loadInventory();
+    loadInventory(false);
   }, [loadInventory]);
+
+  useRealtimeSync({
+    events: INVENTORY_SYNC_EVENTS,
+    onSync: () => loadInventory(true),
+  });
 
   const filtered = rows.filter((r) => {
     if (filter === 'low') return r.quantity > 0 && r.isLowStock;
@@ -188,6 +233,41 @@ export const InventoryModule: React.FC = () => {
       render: (r) => <span className="cell-nowrap tabular-nums">{formatMoney(r.averageCost)}</span>,
     },
     {
+      key: 'sellingPrice',
+      header: t.inventory.sellingPrice,
+      align: 'end',
+      render: (r) => {
+        const sellingPrice = resolveInventorySellingPrice(r);
+        const offer = r.activeOffer;
+        if (offer) {
+          const originalPrice = Number(offer.originalPrice ?? r.originalPrice ?? sellingPrice);
+          return (
+            <div className="cell-nowrap" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <Badge tone="gold" dot={false}>
+                  -{Math.round(offer.discountPercent ?? 0)}%
+                </Badge>
+                <span className="tabular-nums" style={{ fontWeight: 700, color: 'var(--gold-primary)' }}>
+                  {formatMoney(Number(offer.offerPrice ?? sellingPrice))}
+                </span>
+              </div>
+              <span
+                className="tabular-nums"
+                style={{ fontSize: 11, color: 'var(--text-muted)', textDecoration: 'line-through' }}
+              >
+                {formatMoney(originalPrice)}
+              </span>
+            </div>
+          );
+        }
+        return (
+          <span className="cell-nowrap tabular-nums" style={{ fontWeight: 600 }}>
+            {formatMoney(sellingPrice)}
+          </span>
+        );
+      },
+    },
+    {
       key: 'valuation',
       header: t.inventory.vaultValue,
       align: 'end',
@@ -246,7 +326,21 @@ export const InventoryModule: React.FC = () => {
 
   return (
     <div className="module-enter" style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-      <PageHeader title={t.inventory.title} subtitle={t.inventory.subtitle} />
+      <PageHeader
+        title={t.inventory.title}
+        subtitle={t.inventory.subtitle}
+        actions={
+          <Button
+            variant="glass"
+            size="sm"
+            icon={<RefreshCw size={14} />}
+            onClick={() => loadInventory(false)}
+            disabled={loading}
+          >
+            {t.common.refresh}
+          </Button>
+        }
+      />
 
       <div className="kpi-grid kpi-grid-3">
         <KpiCard

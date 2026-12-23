@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { Plus, Archive, Pencil, Upload, FolderTree } from 'lucide-react';
+import { Plus, Archive, Pencil, Upload, RefreshCw, Tag, FolderTree } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
+import { useRealtimeSync } from '../hooks/useRealtimeSync';
 import { PageHeader } from '../components/ui/PageHeader';
 import { SearchFilterBar } from '../components/ui/SearchFilterBar';
 import { DataTable, Column } from '../components/ui/DataTable';
@@ -10,14 +11,14 @@ import { Button } from '../components/ui/Button';
 import { Modal } from '../components/ui/Modal';
 import { Input, Select } from '../components/ui/Input';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
+import { CategoryManager } from './products/CategoryManager';
 import { apiRequest, ApiError } from '../services/apiClient';
 import {
   CATALOG_IMAGE_PRESETS,
   compressImageToDataUrl,
   resolveProductImage,
 } from '../utils/productMedia';
-import { formatGenderLabel } from '../utils/i18nFormatters';
-import { CategoryManager } from './products/CategoryManager';
+import { formatCompactDateTime, formatGenderLabel } from '../utils/i18nFormatters';
 
 interface ApiCategory {
   id: string;
@@ -27,21 +28,27 @@ interface ApiCategory {
   isActive: boolean;
 }
 
+interface ApiProductOffer {
+  id: string;
+  title?: string | null;
+  originalPrice: number;
+  offerPrice: number;
+  discountPercent: number | null;
+  endsAt: string;
+}
+
 interface ApiProductVariant {
   id: string;
   sku: string;
   variantName: string;
   variantNameAr: string;
+  sellingPrice?: string | number | null;
+  purchaseCost?: string | number | null;
+  minSellingPrice?: string | number | null;
   barcodes: { code: string }[];
+  prices?: { retailPrice: string | number; isActive?: boolean; effectiveAt?: string }[];
   inventoryBalances: { quantity: number; averageCost: string | number }[];
-  activeOffer?: {
-    id: string;
-    title?: string | null;
-    originalPrice: number;
-    offerPrice: number;
-    discountPercent: number | null;
-    endsAt: string;
-  } | null;
+  activeOffer?: ApiProductOffer | null;
 }
 
 interface ApiProduct {
@@ -61,6 +68,30 @@ interface ApiProduct {
   images?: { id: string; url: string; isPrimary: boolean }[];
   variants: ApiProductVariant[];
 }
+
+function resolveProductBasePrice(product: ApiProduct): number {
+  const pricedVariant =
+    product.variants.find(
+      (v) => v.prices?.[0]?.retailPrice !== undefined || v.sellingPrice !== undefined && v.sellingPrice !== null
+    ) ?? product.variants[0];
+  const raw =
+    pricedVariant?.prices?.[0]?.retailPrice ??
+    pricedVariant?.sellingPrice ??
+    product.sellingPrice;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) ? parsed : Number(product.sellingPrice ?? 0);
+}
+
+function findActiveOfferVariant(product: ApiProduct): ApiProductVariant | null {
+  return product.variants.find((v) => Boolean(v.activeOffer)) ?? null;
+}
+
+const PRODUCT_SYNC_EVENTS = [
+  'PRODUCT_UPDATED',
+  'OFFER_UPDATED',
+  'INVENTORY_UPDATED',
+  'STOCK_ADJUSTED',
+] as const;
 
 export const ProductsModule: React.FC = () => {
   const { t, lang, vatRate, formatMoney, pushNotification, globalSearch, setGlobalSearch } = useApp();
@@ -102,8 +133,8 @@ export const ProductsModule: React.FC = () => {
   const [formError, setFormError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const loadCatalog = useCallback(async () => {
-    setLoading(true);
+  const loadCatalog = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     setApiError(null);
     try {
       const params = new URLSearchParams();
@@ -116,20 +147,24 @@ export const ProductsModule: React.FC = () => {
       ]);
       setProducts(prodRes.items);
       setCategories(catRes);
-      if (!catId) {
-        const firstActive = catRes.find((c) => c.isActive);
-        if (firstActive) setCatId(firstActive.id);
-      }
+      setCatId((prev) => prev || catRes.find((c) => c.isActive)?.id || catRes[0]?.id || '');
     } catch (err) {
-      setApiError(err instanceof ApiError ? err.message : 'Failed to load products catalog');
+      if (!silent) {
+        setApiError(err instanceof ApiError ? err.message : 'Failed to load products catalog');
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
-  }, [search, categoryId, catId]);
+  }, [search, categoryId]);
 
   useEffect(() => {
-    loadCatalog();
+    loadCatalog(false);
   }, [loadCatalog]);
+
+  useRealtimeSync({
+    events: PRODUCT_SYNC_EVENTS,
+    onSync: () => loadCatalog(true),
+  });
 
   const openCreate = () => {
     setEditing(null);
@@ -137,11 +172,11 @@ export const ProductsModule: React.FC = () => {
     setNameAr('');
     setSku('');
     setBarcode('');
+    setCatId((prev) => {
+      const currentActive = categories.find((c) => c.id === prev && c.isActive);
+      return currentActive?.id ?? categories.find((c) => c.isActive)?.id ?? '';
+    });
     setGender('UNISEX');
-    // New products can only use active categories: replace a stale/inactive preselection.
-    if (!categories.some((c) => c.id === catId && c.isActive)) {
-      setCatId(categories.find((c) => c.isActive)?.id ?? '');
-    }
     setCost('');
     setPrice('');
     setMinPrice('');
@@ -163,7 +198,7 @@ export const ProductsModule: React.FC = () => {
     setCatId(p.category.id);
     setGender(p.gender);
     setCost(String(p.purchaseCost));
-    setPrice(String(p.sellingPrice));
+    setPrice(String(resolveProductBasePrice(p)));
     setMinPrice(String(p.minSellingPrice));
     const itemTaxRate = Number(p.taxRate ?? 0);
     setIsTaxable(Boolean(p.isTaxable) && itemTaxRate > 0);
@@ -345,7 +380,9 @@ export const ProductsModule: React.FC = () => {
       header: t.products.price,
       align: 'end',
       render: (r) => {
-        const offer = r.variants[0]?.activeOffer;
+        const basePrice = resolveProductBasePrice(r);
+        const offerVariant = findActiveOfferVariant(r);
+        const offer = offerVariant?.activeOffer;
         if (offer) {
           return (
             <div className="cell-nowrap" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}>
@@ -354,21 +391,21 @@ export const ProductsModule: React.FC = () => {
                   -{Math.round(offer.discountPercent ?? 0)}%
                 </Badge>
                 <span className="tabular-nums" style={{ fontWeight: 700, color: 'var(--gold-primary)' }}>
-                  {formatMoney(offer.offerPrice)}
+                  {formatMoney(Number(offer.offerPrice))}
                 </span>
               </div>
               <span
                 className="tabular-nums"
                 style={{ fontSize: 11, color: 'var(--text-muted)', textDecoration: 'line-through' }}
               >
-                {formatMoney(offer.originalPrice)}
+                {formatMoney(Number(offer.originalPrice || basePrice))}
               </span>
             </div>
           );
         }
         return (
           <span className="cell-nowrap tabular-nums" style={{ fontWeight: 600 }}>
-            {formatMoney(Number(r.sellingPrice))}
+            {formatMoney(basePrice)}
           </span>
         );
       },
@@ -421,11 +458,20 @@ export const ProductsModule: React.FC = () => {
         title={t.products.title}
         subtitle={t.products.subtitle}
         actions={
-          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <Button
+              variant="glass"
+              size="sm"
+              icon={<RefreshCw size={14} />}
+              onClick={() => loadCatalog(false)}
+              disabled={loading}
+            >
+              {t.common.refresh}
+            </Button>
             <Button
               variant="glass"
               size="md"
-              icon={<FolderTree size={16} />}
+              icon={<FolderTree size={15} />}
               onClick={() => {
                 setCategoryManagerCreate(false);
                 setCategoryManagerOpen(true);
@@ -435,9 +481,9 @@ export const ProductsModule: React.FC = () => {
             </Button>
             {hasPermission('products:create') && (
               <Button
-                variant="gold-glass"
+                variant="glass"
                 size="md"
-                icon={<Plus size={16} />}
+                icon={<Plus size={15} />}
                 onClick={() => {
                   setCategoryManagerCreate(true);
                   setCategoryManagerOpen(true);
@@ -465,10 +511,13 @@ export const ProductsModule: React.FC = () => {
         }
         pills={[
           { id: 'all', label: t.products.categories.all },
-          ...categories.slice(0, 5).map((c) => ({
-            id: c.id,
-            label: lang === 'ar' ? c.nameAr : c.name,
-          })),
+          ...categories
+            .filter((c) => c.isActive || c.id === categoryId)
+            .slice(0, 5)
+            .map((c) => ({
+              id: c.id,
+              label: lang === 'ar' ? c.nameAr : c.name,
+            })),
         ]}
         activePill={categoryId}
         onPillChange={setCategoryId}
@@ -497,6 +546,70 @@ export const ProductsModule: React.FC = () => {
       <Modal open={modalOpen} onClose={() => setModalOpen(false)} title={editing ? t.common.edit : t.products.addProduct}>
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           {formError && <div className="field-error">{formError}</div>}
+          {editing && (() => {
+            const activeOfferVariants = editing.variants.filter((v) => Boolean(v.activeOffer));
+            if (activeOfferVariants.length === 0) return null;
+            return (
+              <div
+                className="recessed-glass"
+                style={{
+                  padding: '11px 14px',
+                  borderRadius: 12,
+                  borderColor: 'var(--border-gold)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--gold-primary)', fontWeight: 700, fontSize: 12.5 }}>
+                  <Tag size={14} />
+                  <span>{t.products.activeOfferBannerTitle}</span>
+                </div>
+                {activeOfferVariants.map((v) => {
+                  const offer = v.activeOffer!;
+                  return (
+                    <div
+                      key={v.id}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        flexWrap: 'wrap',
+                        gap: 8,
+                        fontSize: 12.5,
+                      }}
+                    >
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        {editing.variants.length > 1 && (
+                          <span className="tabular-nums" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                            {v.sku}
+                          </span>
+                        )}
+                        <Badge tone="gold" dot={false}>
+                          -{Math.round(offer.discountPercent ?? 0)}%
+                        </Badge>
+                        <strong className="tabular-nums" style={{ color: 'var(--gold-primary)' }}>
+                          {formatMoney(Number(offer.offerPrice))}
+                        </strong>
+                        <span
+                          className="tabular-nums"
+                          style={{ fontSize: 11.5, color: 'var(--text-muted)', textDecoration: 'line-through' }}
+                        >
+                          {formatMoney(Number(offer.originalPrice))}
+                        </span>
+                      </div>
+                      <span className="tabular-nums" style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                        {t.products.activeOfferBannerDesc} {formatCompactDateTime(offer.endsAt, lang)}
+                      </span>
+                    </div>
+                  );
+                })}
+                <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                  {t.products.basePriceHint}
+                </div>
+              </div>
+            );
+          })()}
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
             <Input label={lang === 'ar' ? 'الاسم (بالإنجليزية)' : 'Name (EN)'} value={name} onChange={(e) => setName(e.target.value)} />
             <Input label={lang === 'ar' ? 'الاسم (بالعربية)' : 'Name (AR)'} value={nameAr} onChange={(e) => setNameAr(e.target.value)} />
@@ -513,11 +626,12 @@ export const ProductsModule: React.FC = () => {
               value={catId}
               onChange={(e) => setCatId(e.target.value)}
               options={categories
-                // Deactivated categories are hidden for new products; an edited product keeps its current one.
                 .filter((c) => c.isActive || c.id === catId)
                 .map((c) => ({
                   value: c.id,
-                  label: (lang === 'ar' ? c.nameAr : c.name) + (c.isActive ? '' : lang === 'ar' ? ' (معطّلة)' : ' (inactive)'),
+                  label: `${lang === 'ar' ? c.nameAr : c.name}${
+                    !c.isActive ? (lang === 'ar' ? ' (معطّلة)' : ' (inactive)') : ''
+                  }`,
                 }))}
             />
             <Select
@@ -674,7 +788,7 @@ export const ProductsModule: React.FC = () => {
         open={categoryManagerOpen}
         startInCreate={categoryManagerCreate}
         onClose={() => setCategoryManagerOpen(false)}
-        onChanged={loadCatalog}
+        onChanged={() => loadCatalog(false)}
       />
     </div>
   );

@@ -1,6 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { ReturnDisposition } from '@prisma/client';
-import { Type } from 'class-transformer';
+import { InvoiceStatus, ReturnDisposition } from '@prisma/client';
+import { Transform, Type } from 'class-transformer';
 import {
   ArrayNotEmpty,
   IsArray,
@@ -180,6 +180,12 @@ export class ListInvoicesQueryDto {
   @IsOptional()
   @IsString()
   search?: string;
+
+  @ApiPropertyOptional({ enum: InvoiceStatus })
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' && value.trim() === '' ? undefined : value))
+  @IsEnum(InvoiceStatus)
+  status?: InvoiceStatus;
 }
 
 export class SalesReportQueryDto {

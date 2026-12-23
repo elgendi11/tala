@@ -529,24 +529,28 @@ class TalaPremiumButton extends StatelessWidget {
                       else ...[
                         if (icon != null) ...[
                           Icon(icon, size: 15, color: fgColor),
-                          const SizedBox(width: 7),
+                          const SizedBox(width: 6),
                         ],
-                        Text(
-                          label,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: 0.2,
-                            color: fgColor,
-                            shadows: goldFilled
-                                ? const [
-                                    Shadow(
-                                      offset: Offset(0, 0.8),
-                                      blurRadius: 0.5,
-                                      color: Color(0x66FFF4CC),
-                                    ),
-                                  ]
-                                : talaEngravedShadows(isDark, isGold: true),
+                        Flexible(
+                          child: Text(
+                            label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.2,
+                              color: fgColor,
+                              shadows: goldFilled
+                                  ? const [
+                                      Shadow(
+                                        offset: Offset(0, 0.8),
+                                        blurRadius: 0.5,
+                                        color: Color(0x66FFF4CC),
+                                      ),
+                                    ]
+                                  : talaEngravedShadows(isDark, isGold: true),
+                            ),
                           ),
                         ),
                       ],

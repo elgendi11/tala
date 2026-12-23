@@ -158,12 +158,31 @@ export class SearchService {
             orderBy: { createdAt: 'desc' },
             include: {
               product: { select: { name: true, nameAr: true, sellingPrice: true } },
-              prices: { where: { isActive: true }, take: 1 },
+              prices: { where: { isActive: true }, orderBy: { effectiveAt: 'desc' }, take: 1 },
               inventoryBalances: { where: { storeId: actor.storeId }, take: 1 },
             },
           })
         : Promise.resolve([]),
     ]);
+
+    const now = new Date();
+    const activeOffers =
+      variants.length > 0 && this.prisma.productOffer?.findMany
+        ? await this.prisma.productOffer.findMany({
+            where: {
+              storeId: actor.storeId,
+              variantId: { in: variants.map((v: any) => v.id) },
+              isActive: true,
+              startsAt: { lte: now },
+              endsAt: { gte: now },
+            },
+            orderBy: { createdAt: 'desc' },
+          })
+        : [];
+    const offerByVariant = new Map<string, (typeof activeOffers)[number]>();
+    for (const o of activeOffers) {
+      if (!offerByVariant.has(o.variantId)) offerByVariant.set(o.variantId, o);
+    }
 
     return {
       invoices: invoices.map((inv: any) => ({
@@ -197,15 +216,32 @@ export class SearchService {
         ...po,
         totalCost: Number(po.totalCost),
       })),
-      products: variants.map((v: any) => ({
-        variantId: v.id,
-        productId: v.productId,
-        sku: v.sku,
-        name: v.product.name,
-        nameAr: v.product.nameAr,
-        sellingPrice: Number(v.prices?.[0]?.retailPrice ?? v.sellingPrice ?? v.product.sellingPrice),
-        availableQty: v.inventoryBalances?.[0]?.quantity ?? 0,
-      })),
+      products: variants.map((v: any) => {
+        const regularPrice = Number(
+          v.prices?.[0]?.retailPrice ?? v.sellingPrice ?? v.product.sellingPrice
+        );
+        const offer = offerByVariant.get(v.id);
+        return {
+          variantId: v.id,
+          productId: v.productId,
+          sku: v.sku,
+          name: v.product.name,
+          nameAr: v.product.nameAr,
+          originalPrice: regularPrice,
+          sellingPrice: offer ? Number(offer.offerPrice) : regularPrice,
+          activeOffer: offer
+            ? {
+                id: offer.id,
+                title: offer.title,
+                originalPrice: Number(offer.originalPrice),
+                offerPrice: Number(offer.offerPrice),
+                discountPercent: offer.discountPercent ? Number(offer.discountPercent) : null,
+                endsAt: offer.endsAt,
+              }
+            : null,
+          availableQty: v.inventoryBalances?.[0]?.quantity ?? 0,
+        };
+      }),
     };
   }
 }

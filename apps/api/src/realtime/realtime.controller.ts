@@ -8,7 +8,15 @@ import { RealtimeEventsService } from './realtime-events.service';
 
 @ApiTags('Realtime Events')
 @ApiBearerAuth()
-@Roles('OWNER', 'SUPER_ADMIN', 'STORE_MANAGER', 'ACCOUNTANT')
+@Roles(
+  'OWNER',
+  'SUPER_ADMIN',
+  'STORE_MANAGER',
+  'ACCOUNTANT',
+  'CASHIER',
+  'INVENTORY_MANAGER',
+  'SALES_EMPLOYEE'
+)
 @Controller('v1/events')
 export class RealtimeController {
   constructor(private readonly realtimeEvents: RealtimeEventsService) {}
@@ -19,7 +27,7 @@ export class RealtimeController {
   @Header('X-Accel-Buffering', 'no')
   @ApiOperation({ summary: 'Real-time store event stream (SSE) for instant mobile/web updates' })
   stream(@CurrentUser() actor: AuthenticatedUser): Observable<MessageEvent> {
-    return this.realtimeEvents.getStoreSseStream(actor.storeId, actor.id);
+    return this.realtimeEvents.getStoreSseStream(actor.storeId, actor.id, actor.roles);
   }
 
   @Get('recent')
@@ -33,7 +41,8 @@ export class RealtimeController {
       items: this.realtimeEvents.getRecent(
         actor.storeId,
         Number.isFinite(parsedLimit) ? parsedLimit : 30,
-        actor.id
+        actor.id,
+        actor.roles
       ),
     };
   }

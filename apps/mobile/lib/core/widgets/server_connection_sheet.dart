@@ -123,8 +123,8 @@ class _ServerConnectionSheetState extends State<_ServerConnectionSheet> {
       _testing = false;
       _statusOk = false;
       _statusMsg = ar
-          ? 'فشل الاتصال بهذا الرابط. تحقق من رقم الـ IP أو البورت 8443.'
-          : 'Could not reach server. Check IP/domain and port 8443.';
+          ? 'فشل الاتصال بهذا الرابط. تحقق من الدومين أو الاتصال بالإنترنت.'
+          : 'Could not reach server. Check domain URL and internet connection.';
     });
   }
 
@@ -137,12 +137,19 @@ class _ServerConnectionSheetState extends State<_ServerConnectionSheet> {
     final muted = isDark ? TalaColors.darkTextMuted : TalaColors.lightTextMuted;
 
     final quickHosts = <String>{
+      AppController.productionServerUrl,
       c.serverUrl,
       ...c.savedServerUrls,
       'https://Mahmouds-MacBook-Pro.local:8443',
       'https://10.10.3.120:8443',
       'https://192.168.1.6:8443',
-    }.where((e) => e.trim().isNotEmpty).toList();
+    }
+        .where(
+          (e) =>
+              e.trim().isNotEmpty &&
+              !e.toLowerCase().contains('trycloudflare.com'),
+        )
+        .toList();
 
     return Container(
       decoration: BoxDecoration(
@@ -314,7 +321,7 @@ class _ServerConnectionSheetState extends State<_ServerConnectionSheet> {
               keyboardType: TextInputType.url,
               textDirection: TextDirection.ltr,
               decoration: const InputDecoration(
-                hintText: 'https://10.10.3.120:8443',
+                hintText: AppController.productionServerUrl,
               ),
             ),
             const SizedBox(height: 14),

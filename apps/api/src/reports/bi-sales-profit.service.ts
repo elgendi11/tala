@@ -71,7 +71,10 @@ export class BiSalesProfitService {
       );
     }
 
-    const retParts: Prisma.Sql[] = [Prisma.sql`sr."storeId" = ${actor.storeId}::uuid`];
+    const retParts: Prisma.Sql[] = [
+      Prisma.sql`sr."storeId" = ${actor.storeId}::uuid`,
+      Prisma.sql`si."status" <> 'CANCELLED'::"InvoiceStatus"`,
+    ];
     if (fromDate) retParts.push(Prisma.sql`sr."createdAt" >= ${fromDate}`);
     if (toDate) retParts.push(Prisma.sql`sr."createdAt" <= ${toDate}`);
     if (query.customerId) retParts.push(Prisma.sql`sr."customerId" = ${query.customerId}::uuid`);
@@ -445,6 +448,8 @@ export class BiSalesProfitService {
       ret AS (
         SELECT
           ${keyCol}::text AS "key",
+          ${labelCol} AS "label",
+          ${labelArCol} AS "labelAr",
           COALESCE(SUM(sri."quantity"), 0)::int AS "unitsReturned",
           COALESCE(SUM(
             sri."refundAmount" - ROUND((sii."taxAmount" / NULLIF(sii."quantity", 0)) * sri."quantity", 2)
@@ -461,25 +466,25 @@ export class BiSalesProfitService {
         JOIN "products" p ON p."id" = pv."productId"
         ${extraJoinRet}
         WHERE ${clauses.returnWhere} AND ${clauses.returnItemWhere}
-        GROUP BY 1
+        GROUP BY 1, 2, 3
       ),
       combined AS (
         SELECT
-          s."key",
-          s."label",
-          s."labelAr",
-          s."invoicesCount",
-          s."unitsSold",
+          COALESCE(s."key", r."key") AS "key",
+          COALESCE(s."label", r."label") AS "label",
+          COALESCE(s."labelAr", r."labelAr") AS "labelAr",
+          COALESCE(s."invoicesCount", 0)::int AS "invoicesCount",
+          COALESCE(s."unitsSold", 0)::int AS "unitsSold",
           COALESCE(r."unitsReturned", 0)::int AS "unitsReturned",
-          s."grossSales",
-          s."discounts",
+          COALESCE(s."grossSales", 0)::numeric(14,2) AS "grossSales",
+          COALESCE(s."discounts", 0)::numeric(14,2) AS "discounts",
           COALESCE(r."returnsExVat", 0)::numeric(14,2) AS "returnsExVat",
-          (s."grossSales" - s."discounts" - COALESCE(r."returnsExVat", 0))::numeric(14,2) AS "netSales",
-          ROUND((s."grossCogs" - COALESCE(r."retCogs", 0))::numeric, 2)::numeric(14,2) AS "cogs",
-          ((s."grossSales" - s."discounts" - COALESCE(r."returnsExVat", 0))
-            - ROUND((s."grossCogs" - COALESCE(r."retCogs", 0))::numeric, 2))::numeric(14,2) AS "grossProfit"
+          (COALESCE(s."grossSales", 0) - COALESCE(s."discounts", 0) - COALESCE(r."returnsExVat", 0))::numeric(14,2) AS "netSales",
+          ROUND((COALESCE(s."grossCogs", 0) - COALESCE(r."retCogs", 0))::numeric, 2)::numeric(14,2) AS "cogs",
+          ((COALESCE(s."grossSales", 0) - COALESCE(s."discounts", 0) - COALESCE(r."returnsExVat", 0))
+            - ROUND((COALESCE(s."grossCogs", 0) - COALESCE(r."retCogs", 0))::numeric, 2))::numeric(14,2) AS "grossProfit"
         FROM sold s
-        LEFT JOIN ret r ON r."key" = s."key"
+        FULL OUTER JOIN ret r ON r."key" = s."key"
       )
       SELECT *, COUNT(*) OVER()::int AS "totalRows"
       FROM combined
@@ -540,7 +545,7 @@ export class BiSalesProfitService {
 
     const revParts: Prisma.Sql[] = [
       Prisma.sql`re."storeId" = ${actor.storeId}::uuid`,
-      Prisma.sql`re."status" = 'APPROVED'::"RevenueStatus"`,
+      Prisma.sql`re."status" IN ('APPROVED'::"RevenueStatus", 'REVERSED'::"RevenueStatus")`,
       Prisma.sql`re."sourceType" NOT IN ('SALES_INVOICE', 'SALES_RETURN')`,
     ];
     if (fromDate) revParts.push(Prisma.sql`re."recognizedAt" >= ${fromDate}`);

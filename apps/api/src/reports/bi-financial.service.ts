@@ -72,7 +72,7 @@ export class BiFinancialService {
 
     const revParts: Prisma.Sql[] = [
       Prisma.sql`re."storeId" = ${actor.storeId}::uuid`,
-      Prisma.sql`re."status" = 'APPROVED'::"RevenueStatus"`,
+      Prisma.sql`re."status" IN ('APPROVED'::"RevenueStatus", 'REVERSED'::"RevenueStatus")`,
     ];
     if (fromDate) revParts.push(Prisma.sql`re."recognizedAt" >= ${fromDate}`);
     if (toDate) revParts.push(Prisma.sql`re."recognizedAt" <= ${toDate}`);
@@ -224,9 +224,11 @@ export class BiFinancialService {
             COALESCE(SUM(sri."refundAmount" - ROUND((sii."taxAmount" / NULLIF(sii."quantity", 0)) * sri."quantity", 2)), 0)::numeric(14,2) AS "retExVat",
             COALESCE(SUM(CASE WHEN sri."disposition" = 'RESELLABLE'::"ReturnDisposition" THEN sri."quantity" * sii."unitCost" ELSE 0 END), 0)::numeric(14,4) AS "retCogs"
           FROM "sales_returns" sr
+          JOIN "sales_invoices" si ON si."id" = sr."salesInvoiceId"
           JOIN "sales_return_items" sri ON sri."salesReturnId" = sr."id"
           JOIN "sales_invoice_items" sii ON sii."id" = sri."salesInvoiceItemId"
           WHERE sr."storeId" = ${actor.storeId}::uuid
+            AND si."status" <> 'CANCELLED'::"InvoiceStatus"
             ${fromDate ? Prisma.sql`AND sr."createdAt" >= ${fromDate}` : Prisma.sql``}
             ${toDate ? Prisma.sql`AND sr."createdAt" <= ${toDate}` : Prisma.sql``}
           GROUP BY 1
@@ -237,7 +239,7 @@ export class BiFinancialService {
             COALESCE(SUM(re."netAmount"), 0)::numeric(14,2) AS "otherRev"
           FROM "revenue_entries" re
           WHERE re."storeId" = ${actor.storeId}::uuid
-            AND re."status" = 'APPROVED'::"RevenueStatus"
+            AND re."status" IN ('APPROVED'::"RevenueStatus", 'REVERSED'::"RevenueStatus")
             AND re."sourceType" NOT IN ('SALES_INVOICE', 'SALES_RETURN')
             ${fromDate ? Prisma.sql`AND re."recognizedAt" >= ${fromDate}` : Prisma.sql``}
             ${toDate ? Prisma.sql`AND re."recognizedAt" <= ${toDate}` : Prisma.sql``}
@@ -326,7 +328,9 @@ export class BiFinancialService {
           COUNT(*)::int AS "returnsCount",
           COALESCE(SUM(sr."refundTotal"), 0)::numeric(14,2) AS "refundTotal"
         FROM "sales_returns" sr
+        JOIN "sales_invoices" si ON si."id" = sr."salesInvoiceId"
         WHERE sr."storeId" = ${actor.storeId}::uuid
+          AND si."status" <> 'CANCELLED'::"InvoiceStatus"
           ${fromDate ? Prisma.sql`AND sr."createdAt" >= ${fromDate}` : Prisma.sql``}
           ${toDate ? Prisma.sql`AND sr."createdAt" <= ${toDate}` : Prisma.sql``}
         GROUP BY sr."refundMethodCode"

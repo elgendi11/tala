@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { TrendingUp, Receipt, Wallet, RotateCcw, Plus, CheckCircle2, Printer, Tags, Pencil } from 'lucide-react';
-import { useApp } from '../context/AppContext';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { TrendingUp, Receipt, Wallet, RotateCcw, Plus, CheckCircle2, Printer } from 'lucide-react';
+import { useApp, roundMoney } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { PageHeader } from '../components/ui/PageHeader';
 import { KpiCard } from '../components/ui/KpiCard';
@@ -18,13 +18,26 @@ import {
   formatStatusLabel,
 } from '../utils/i18nFormatters';
 
+type InvoiceStatusFilter = 'ALL' | 'COMPLETED' | 'PARTIALLY_RETURNED' | 'RETURNED';
+
 interface ApiInvoiceItem {
   id: string;
   variantId: string;
   quantity: number;
   lineTotal: string | number;
   variant: { sku: string; product: { name: string; nameAr: string } };
-  returnItems: { quantity: number }[];
+  returnItems?: { quantity: number }[];
+}
+
+interface ApiInvoiceReturn {
+  id: string;
+  returnNumber?: string;
+  refundTotal: string | number;
+  items?: {
+    salesInvoiceItemId: string;
+    quantity: number;
+    refundAmount?: string | number;
+  }[];
 }
 
 interface ApiSalesInvoice {
@@ -35,16 +48,123 @@ interface ApiSalesInvoice {
   discountTotal: string | number;
   taxTotal: string | number;
   grandTotal: string | number;
+  returnedTotal?: string | number;
+  netGrandTotal?: string | number;
   status: 'COMPLETED' | 'PENDING' | 'CANCELLED' | 'RETURNED' | 'PARTIALLY_RETURNED';
   customer: { name: string; nameAr: string; phone?: string | null } | null;
   items: ApiInvoiceItem[];
+  returns?: ApiInvoiceReturn[];
 }
 
-interface SalesReportSummary {
+interface RevenueSummary {
+  invoicesCount: number;
+  returnsCount: number;
   grossSales: number;
-  taxCollected: number;
+  discounts: number;
+  returnsTotal: number;
+  returnsExVat: number;
+  returnTax: number;
+  returnRatePct: number;
   netSales: number;
+  taxCollected: number;
+  cogs: number;
   grossProfit: number;
+  otherOperatingRevenue: number;
+  otherOperatingRevenueCount: number;
+  totalNetRevenue: number;
+}
+
+const EMPTY_SUMMARY: RevenueSummary = {
+  invoicesCount: 0,
+  returnsCount: 0,
+  grossSales: 0,
+  discounts: 0,
+  returnsTotal: 0,
+  returnsExVat: 0,
+  returnTax: 0,
+  returnRatePct: 0,
+  netSales: 0,
+  taxCollected: 0,
+  cogs: 0,
+  grossProfit: 0,
+  otherOperatingRevenue: 0,
+  otherOperatingRevenueCount: 0,
+  totalNetRevenue: 0,
+};
+
+function normalizeRevenueSummary(raw: Partial<RevenueSummary> | null | undefined): RevenueSummary {
+  if (!raw) return EMPTY_SUMMARY;
+  const grossSales = roundMoney(Number(raw.grossSales ?? 0));
+  const discounts = roundMoney(Number(raw.discounts ?? 0));
+  const returnsTotal = roundMoney(Number(raw.returnsTotal ?? 0));
+  const returnsExVat = roundMoney(Number(raw.returnsExVat ?? 0));
+  const returnTax =
+    raw.returnTax !== undefined && raw.returnTax !== null
+      ? roundMoney(Number(raw.returnTax))
+      : Math.max(0, roundMoney(returnsTotal - returnsExVat));
+  const returnRatePct =
+    raw.returnRatePct !== undefined && raw.returnRatePct !== null
+      ? roundMoney(Number(raw.returnRatePct))
+      : grossSales > 0
+      ? roundMoney((returnsExVat / grossSales) * 100)
+      : 0;
+  const netSales = roundMoney(Number(raw.netSales ?? grossSales - discounts - returnsExVat));
+  const taxCollected = roundMoney(Number(raw.taxCollected ?? 0));
+  const cogs = roundMoney(Number(raw.cogs ?? 0));
+  const grossProfit = roundMoney(Number(raw.grossProfit ?? netSales - cogs));
+  const otherOperatingRevenue = roundMoney(Number(raw.otherOperatingRevenue ?? 0));
+  const totalNetRevenue =
+    raw.totalNetRevenue !== undefined && raw.totalNetRevenue !== null
+      ? roundMoney(Number(raw.totalNetRevenue))
+      : roundMoney(netSales + otherOperatingRevenue);
+
+  return {
+    invoicesCount: Number(raw.invoicesCount ?? 0),
+    returnsCount: Number(raw.returnsCount ?? 0),
+    grossSales,
+    discounts,
+    returnsTotal,
+    returnsExVat,
+    returnTax,
+    returnRatePct,
+    netSales,
+    taxCollected,
+    cogs,
+    grossProfit,
+    otherOperatingRevenue,
+    otherOperatingRevenueCount: Number(raw.otherOperatingRevenueCount ?? 0),
+    totalNetRevenue,
+  };
+}
+
+function getInvoiceReturnTotals(inv: ApiSalesInvoice): {
+  grandTotal: number;
+  returnedTotal: number;
+  netGrandTotal: number;
+} {
+  const grandTotal = roundMoney(Number(inv.grandTotal ?? 0));
+  const fallbackReturned = roundMoney(
+    (inv.returns ?? []).reduce((sum, ret) => sum + Number(ret.refundTotal ?? 0), 0)
+  );
+  const returnedTotal =
+    inv.returnedTotal !== undefined && inv.returnedTotal !== null
+      ? roundMoney(Number(inv.returnedTotal))
+      : fallbackReturned;
+  const netGrandTotal =
+    inv.netGrandTotal !== undefined && inv.netGrandTotal !== null
+      ? roundMoney(Number(inv.netGrandTotal))
+      : Math.max(0, roundMoney(grandTotal - returnedTotal));
+  return { grandTotal, returnedTotal, netGrandTotal };
+}
+
+function getItemReturnedQty(inv: ApiSalesInvoice, item: ApiInvoiceItem): number {
+  if (Array.isArray(item.returnItems)) {
+    return item.returnItems.reduce((sum, ri) => sum + Number(ri.quantity ?? 0), 0);
+  }
+  return (inv.returns ?? []).reduce((sum, ret) => {
+    const matched = (ret.items ?? []).filter((ri) => ri.salesInvoiceItemId === item.id);
+    return sum + matched.reduce((s, ri) => s + Number(ri.quantity ?? 0), 0);
+  }, 0);
 }
 
 interface ApiRevenueCategory {
@@ -56,6 +176,7 @@ interface ApiRevenueCategory {
 interface ApiRevenueEntry {
   id: string;
   sourceType: string;
+  sourceId?: string | null;
   referenceNumber: string | null;
   payerName: string | null;
   netAmount: string | number;
@@ -71,24 +192,23 @@ interface ApiRevenueEntry {
 export const RevenueModule: React.FC = () => {
   const { t, lang, formatMoney, pushNotification, globalSearch, setGlobalSearch } = useApp();
   const { hasPermission } = useAuth();
+  const canViewRevenue = hasPermission('revenue.view');
+  const canViewReports = hasPermission('reports:view');
 
   const [tab, setTab] = useState<'pos' | 'manual'>('pos');
   const [invoices, setInvoices] = useState<ApiSalesInvoice[]>([]);
-  const [report, setReport] = useState<SalesReportSummary>({
-    grossSales: 0,
-    taxCollected: 0,
-    netSales: 0,
-    grossProfit: 0,
-  });
+  const [summary, setSummary] = useState<RevenueSummary>(EMPTY_SUMMARY);
   const [manualEntries, setManualEntries] = useState<ApiRevenueEntry[]>([]);
   const [revCategories, setRevCategories] = useState<ApiRevenueCategory[]>([]);
   const [loading, setLoading] = useState(true);
   const [apiError, setApiError] = useState<string | null>(null);
   const [search, setSearch] = useState(globalSearch);
+  const [statusFilter, setStatusFilter] = useState<InvoiceStatusFilter>('ALL');
 
   useEffect(() => {
     if (globalSearch) {
       setTab('pos');
+      setStatusFilter('ALL');
       setSearch(globalSearch);
       setGlobalSearch('');
     }
@@ -106,14 +226,6 @@ export const RevenueModule: React.FC = () => {
   const [revNotes, setRevNotes] = useState('');
   const [manualErr, setManualErr] = useState<string | null>(null);
 
-  // Revenue Categories modal
-  const [catModalOpen, setCatModalOpen] = useState(false);
-  const [editingCatId, setEditingCatId] = useState<string | null>(null);
-  const [catNameEn, setCatNameEn] = useState('');
-  const [catNameAr, setCatNameAr] = useState('');
-  const [catSubmitting, setCatSubmitting] = useState(false);
-  const [catErr, setCatErr] = useState<string | null>(null);
-
   // Return modal
   const [previewInvoice, setPreviewInvoice] = useState<ApiSalesInvoice | null>(null);
   const [returnTarget, setReturnTarget] = useState<ApiSalesInvoice | null>(null);
@@ -124,121 +236,80 @@ export const RevenueModule: React.FC = () => {
   const [returnReason, setReturnReason] = useState('');
   const [returnErr, setReturnErr] = useState<string | null>(null);
 
+  const returnableItems = useMemo(() => {
+    if (!returnTarget) return [];
+    return returnTarget.items
+      .map((item) => {
+        const returned = getItemReturnedQty(returnTarget, item);
+        const rem = Math.max(0, item.quantity - returned);
+        return { item, returned, rem };
+      })
+      .filter((entry) => entry.rem > 0);
+  }, [returnTarget]);
+
+  const selectedReturnable = useMemo(
+    () => returnableItems.find((entry) => entry.item.id === returnItemId) ?? returnableItems[0] ?? null,
+    [returnableItems, returnItemId]
+  );
+
+  const maxReturnQty = selectedReturnable?.rem ?? 1;
+
   const loadSales = useCallback(async () => {
     setLoading(true);
     setApiError(null);
     try {
-      const qs = search.trim() ? `?search=${encodeURIComponent(search.trim())}` : '';
-      const [invRes, repRes] = await Promise.all([
+      const params = new URLSearchParams();
+      if (search.trim()) params.set('search', search.trim());
+      if (statusFilter !== 'ALL') params.set('status', statusFilter);
+      const qs = params.toString() ? `?${params.toString()}` : '';
+
+      const fetchSummary = async (): Promise<RevenueSummary> => {
+        if (canViewRevenue) {
+          try {
+            const sumRes = await apiRequest<Partial<RevenueSummary>>('/v1/revenues/summary');
+            return normalizeRevenueSummary(sumRes);
+          } catch (err) {
+            if (
+              !(err instanceof ApiError && (err.status === 403 || err.status === 404)) ||
+              !canViewReports
+            ) {
+              throw err;
+            }
+          }
+        }
+        if (canViewReports) {
+          const repRes = await apiRequest<Partial<RevenueSummary>>('/v1/reports/sales');
+          return normalizeRevenueSummary(repRes);
+        }
+        return EMPTY_SUMMARY;
+      };
+
+      const [invRes, sumRes] = await Promise.all([
         apiRequest<{ items: ApiSalesInvoice[] }>(`/v1/invoices${qs}`),
-        apiRequest<SalesReportSummary>('/v1/reports/sales'),
+        fetchSummary(),
       ]);
       setInvoices(invRes.items);
-      setReport(repRes);
+      setSummary(sumRes);
 
-      if (hasPermission('revenue.view')) {
+      if (canViewRevenue) {
         const [revRes, catRes] = await Promise.all([
           apiRequest<{ items: ApiRevenueEntry[] }>('/v1/revenues?limit=50'),
           apiRequest<ApiRevenueCategory[]>('/v1/revenue-categories'),
         ]);
         setManualEntries(revRes.items);
         setRevCategories(catRes);
-        if (!revCategoryId && catRes[0]) setRevCategoryId(catRes[0].id);
+        setRevCategoryId((prev) => prev || catRes[0]?.id || '');
       }
     } catch (err) {
       setApiError(err instanceof ApiError ? err.message : 'Failed to load revenues');
     } finally {
       setLoading(false);
     }
-  }, [search, hasPermission, revCategoryId]);
+  }, [search, statusFilter, canViewRevenue, canViewReports]);
 
   useEffect(() => {
     loadSales();
   }, [loadSales]);
-
-  const resetCatForm = () => {
-    setEditingCatId(null);
-    setCatNameEn('');
-    setCatNameAr('');
-    setCatErr(null);
-  };
-
-  const openCatModal = () => {
-    resetCatForm();
-    setCatModalOpen(true);
-  };
-
-  const handleEditCategory = (cat: ApiRevenueCategory) => {
-    setEditingCatId(cat.id);
-    setCatNameEn(cat.name);
-    setCatNameAr(cat.nameAr);
-    setCatErr(null);
-  };
-
-  const handleCatSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setCatErr(null);
-    const trimmedEn = catNameEn.trim();
-    const trimmedAr = catNameAr.trim();
-    if (!trimmedEn || !trimmedAr) {
-      setCatErr(
-        lang === 'ar'
-          ? 'يرجى إدخال اسم التصنيف بالإنجليزية والعربية'
-          : 'Please enter both English and Arabic category names'
-      );
-      return;
-    }
-
-    setCatSubmitting(true);
-    try {
-      if (editingCatId) {
-        const updated = await apiRequest<ApiRevenueCategory>(`/v1/revenue-categories/${editingCatId}`, {
-          method: 'PATCH',
-          body: JSON.stringify({ name: trimmedEn, nameAr: trimmedAr }),
-        });
-        setRevCategories((prev) =>
-          prev
-            .map((c) => (c.id === updated.id ? updated : c))
-            .sort((a, b) => a.name.localeCompare(b.name))
-        );
-        pushNotification({
-          title: 'Category Updated',
-          titleAr: 'تم تحديث التصنيف',
-          message: `Income category "${updated.name}" updated.`,
-          messageAr: `تم تحديث تصنيف الإيراد "${updated.nameAr}".`,
-          type: 'success',
-        });
-      } else {
-        const created = await apiRequest<ApiRevenueCategory>('/v1/revenue-categories', {
-          method: 'POST',
-          body: JSON.stringify({ name: trimmedEn, nameAr: trimmedAr }),
-        });
-        setRevCategories((prev) =>
-          [...prev, created].sort((a, b) => a.name.localeCompare(b.name))
-        );
-        setRevCategoryId(created.id);
-        pushNotification({
-          title: 'Category Created',
-          titleAr: 'تم إنشاء التصنيف',
-          message: `Income category "${created.name}" created.`,
-          messageAr: `تم إنشاء تصنيف الإيراد "${created.nameAr}".`,
-          type: 'success',
-        });
-      }
-      resetCatForm();
-      await loadSales();
-    } catch (err) {
-      setCatErr(
-        err instanceof ApiError
-          ? err.message
-          : lang === 'ar'
-          ? 'فشل حفظ تصنيف الإيراد'
-          : 'Failed to save income category'
-      );
-    } finally {
-      setCatSubmitting(false);
-    }
-  };
 
   const handleManualSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -302,8 +373,14 @@ export const RevenueModule: React.FC = () => {
 
   const handleReturnSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!returnTarget || !returnItemId) return;
+    if (!returnTarget || !selectedReturnable) return;
     setReturnErr(null);
+
+    const qtyNum = Number(returnQty);
+    if (!Number.isInteger(qtyNum) || qtyNum < 1 || qtyNum > selectedReturnable.rem) {
+      setReturnErr(t.revenue.invalidReturnQty);
+      return;
+    }
 
     try {
       const idempotencyKey =
@@ -320,8 +397,8 @@ export const RevenueModule: React.FC = () => {
           reason: returnReason || undefined,
           items: [
             {
-              salesInvoiceItemId: returnItemId,
-              quantity: Number(returnQty) || 1,
+              salesInvoiceItemId: selectedReturnable.item.id,
+              quantity: qtyNum,
               disposition,
             },
           ],
@@ -410,11 +487,35 @@ export const RevenueModule: React.FC = () => {
       key: 'total',
       header: t.common.total,
       align: 'end',
-      render: (r) => (
-        <span className="cell-nowrap tabular-nums" style={{ fontWeight: 700 }}>
-          {formatMoney(Number(r.grandTotal))}
-        </span>
-      ),
+      render: (r) => {
+        const { grandTotal, returnedTotal, netGrandTotal } = getInvoiceReturnTotals(r);
+        if (returnedTotal <= 0) {
+          return (
+            <span className="cell-nowrap tabular-nums" style={{ fontWeight: 700 }}>
+              {formatMoney(grandTotal)}
+            </span>
+          );
+        }
+        return (
+          <div className="cell-nowrap" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2, lineHeight: 1.25 }}>
+            <span
+              className="tabular-nums"
+              style={{ fontSize: 11.5, color: 'var(--text-muted)', textDecoration: 'line-through' }}
+            >
+              {formatMoney(grandTotal)}
+            </span>
+            <span
+              className="tabular-nums"
+              style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--status-danger)' }}
+            >
+              {t.revenue.returnedLabel}: -{formatMoney(returnedTotal)}
+            </span>
+            <span className="tabular-nums" style={{ fontWeight: 700 }}>
+              {t.revenue.netAfterReturn}: {formatMoney(netGrandTotal)}
+            </span>
+          </div>
+        );
+      },
     },
     {
       key: 'status',
@@ -438,34 +539,38 @@ export const RevenueModule: React.FC = () => {
       key: 'actions',
       header: t.common.actions,
       align: 'end',
-      render: (r) => (
-        <div className="table-actions">
-          <Button
-            variant="glass"
-            size="sm"
-            icon={<Printer size={13} />}
-            onClick={() => setPreviewInvoice(r)}
-          >
-            {lang === 'ar' ? 'عرض / طباعة' : 'View / Print'}
-          </Button>
-          {(r.status === 'COMPLETED' || r.status === 'PARTIALLY_RETURNED') &&
-          hasPermission('sales_returns:create') ? (
+      render: (r) => {
+        const firstReturnable = r.items.find((it) => it.quantity - getItemReturnedQty(r, it) > 0);
+        return (
+          <div className="table-actions">
             <Button
-              variant="danger"
+              variant="glass"
               size="sm"
-              icon={<RotateCcw size={13} />}
-              onClick={() => {
-                setReturnTarget(r);
-                setReturnItemId(r.items[0]?.id ?? '');
-                setReturnQty('1');
-                setReturnErr(null);
-              }}
+              icon={<Printer size={13} />}
+              onClick={() => setPreviewInvoice(r)}
             >
-              {lang === 'ar' ? 'مرتجع' : 'Return'}
+              {t.revenue.viewPrint}
             </Button>
-          ) : null}
-        </div>
-      ),
+            {(r.status === 'COMPLETED' || r.status === 'PARTIALLY_RETURNED') &&
+            hasPermission('sales_returns:create') &&
+            firstReturnable ? (
+              <Button
+                variant="danger"
+                size="sm"
+                icon={<RotateCcw size={13} />}
+                onClick={() => {
+                  setReturnTarget(r);
+                  setReturnItemId(firstReturnable.id);
+                  setReturnQty('1');
+                  setReturnErr(null);
+                }}
+              >
+                {t.revenue.processReturn}
+              </Button>
+            ) : null}
+          </div>
+        );
+      },
     },
   ];
 
@@ -476,7 +581,7 @@ export const RevenueModule: React.FC = () => {
       render: (r) => (
         <div className="cell-nowrap">
           <span className="tabular-nums" style={{ fontWeight: 600, color: 'var(--gold-primary)' }}>
-            {r.referenceNumber || r.id.slice(0, 8)}
+            {r.referenceNumber || (r.sourceId ? r.sourceId.slice(0, 8) : r.id.slice(0, 8))}
           </span>
           <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
             {formatCodeLabel(r.sourceType, lang)}
@@ -500,7 +605,7 @@ export const RevenueModule: React.FC = () => {
     },
     {
       key: 'channel',
-      header: lang === 'ar' ? 'القناة' : 'Channel',
+      header: t.revenue.channel,
       align: 'center',
       render: (r) => (
         <Badge tone={r.channel === 'CASH' ? 'warning' : 'neutral'}>
@@ -512,11 +617,24 @@ export const RevenueModule: React.FC = () => {
       key: 'gross',
       header: t.common.total,
       align: 'end',
-      render: (r) => (
-        <span className="cell-nowrap tabular-nums" style={{ fontWeight: 700 }}>
-          {formatMoney(Number(r.grossAmount))}
-        </span>
-      ),
+      render: (r) => {
+        const amt = Number(r.grossAmount);
+        const isContra =
+          amt < 0 ||
+          r.sourceType === 'SALES_RETURN' ||
+          r.sourceType === 'MANUAL_REVENUE_REVERSAL';
+        return (
+          <span
+            className="cell-nowrap tabular-nums"
+            style={{
+              fontWeight: 700,
+              color: isContra ? 'var(--status-danger)' : undefined,
+            }}
+          >
+            {isContra ? `-${formatMoney(Math.abs(amt))}` : formatMoney(amt)}
+          </span>
+        );
+      },
     },
     {
       key: 'status',
@@ -568,47 +686,61 @@ export const RevenueModule: React.FC = () => {
         subtitle={t.revenue.subtitle}
         actions={
           hasPermission('revenue.create') && (
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <Button variant="glass" icon={<Tags size={16} />} onClick={openCatModal}>
-                {lang === 'ar' ? 'تصنيفات الإيرادات' : 'Income Categories'}
-              </Button>
-              <Button variant="primary" icon={<Plus size={16} />} onClick={() => setManualOpen(true)}>
-                {lang === 'ar' ? 'تسجيل إيراد آخر' : 'Record Other Revenue'}
-              </Button>
-            </div>
+            <Button variant="primary" icon={<Plus size={16} />} onClick={() => setManualOpen(true)}>
+              {t.revenue.recordOther}
+            </Button>
           )
         }
       />
 
-      <div className="kpi-grid kpi-grid-3">
+      <div className="kpi-grid">
         <KpiCard
-          label={t.revenue.grossSales}
-          value={formatMoney(report.grossSales)}
-          subtitle={lang === 'ar' ? `${invoices.length} فاتورة مبيعات` : `${invoices.length} POS invoices`}
+          label={t.revenue.netSales}
+          value={formatMoney(summary.netSales)}
+          subtitle={`${t.revenue.grossProfit}: ${formatMoney(summary.grossProfit)}`}
           icon={<TrendingUp size={18} />}
           accent
         />
         <KpiCard
-          label={t.revenue.vatCollected}
-          value={formatMoney(report.taxCollected)}
-          subtitle={lang === 'ar' ? 'إجمالي الضرائب المحصلة' : 'Store tax & fiscal ledger'}
+          label={t.revenue.grossSales}
+          value={formatMoney(summary.grossSales)}
+          subtitle={
+            summary.discounts > 0
+              ? `${summary.invoicesCount} ${t.revenue.invoicesCount} • ${t.revenue.discounts}: ${formatMoney(summary.discounts)}`
+              : `${summary.invoicesCount} ${t.revenue.invoicesCount}`
+          }
           icon={<Receipt size={18} />}
         />
         <KpiCard
-          label={t.revenue.netRevenue}
-          value={formatMoney(report.netSales)}
-          subtitle={`${lang === 'ar' ? 'مجمل الربح:' : 'Gross Profit:'} ${formatMoney(report.grossProfit)}`}
+          label={t.revenue.salesReturns}
+          value={formatMoney(summary.returnsExVat)}
+          subtitle={
+            summary.returnTax > 0
+              ? `${summary.returnsCount} ${t.revenue.returnsOps} (${summary.returnRatePct}%) • ${t.revenue.refundsInclTax}: ${formatMoney(summary.returnsTotal)}`
+              : `${summary.returnsCount} ${t.revenue.returnsOps} (${summary.returnRatePct}%)`
+          }
+          positive={false}
+          icon={<RotateCcw size={18} />}
+        />
+        <KpiCard
+          label={t.revenue.totalNetRevenue}
+          value={formatMoney(summary.totalNetRevenue)}
+          subtitle={
+            summary.taxCollected > 0
+              ? `${t.revenue.otherRevenue}: ${formatMoney(summary.otherOperatingRevenue)} • ${t.revenue.netTax}: ${formatMoney(summary.taxCollected)}`
+              : `${t.revenue.otherRevenue}: ${formatMoney(summary.otherOperatingRevenue)}`
+          }
           icon={<Wallet size={18} />}
         />
       </div>
 
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
         <Button variant={tab === 'pos' ? 'primary' : 'glass'} size="sm" onClick={() => setTab('pos')}>
-          {lang === 'ar' ? 'فواتير المبيعات (POS)' : 'POS Invoices & Returns'}
+          {t.revenue.posTab}
         </Button>
-        {hasPermission('revenue.view') && (
+        {canViewRevenue && (
           <Button variant={tab === 'manual' ? 'primary' : 'glass'} size="sm" onClick={() => setTab('manual')}>
-            {lang === 'ar' ? 'سجل الإيرادات والقيود الأخرى' : 'Revenue Ledger & Manual Entries'}
+            {t.revenue.manualTab}
           </Button>
         )}
       </div>
@@ -617,11 +749,15 @@ export const RevenueModule: React.FC = () => {
         <SearchFilterBar
           search={search}
           onSearchChange={setSearch}
-          placeholder={
-            lang === 'ar'
-              ? 'ابحث برقم الفاتورة، اسم العميل، أو رقم الجوال...'
-              : 'Search invoice #, client name, or mobile...'
-          }
+          placeholder={t.revenue.searchPlaceholder}
+          pills={[
+            { id: 'ALL', label: t.revenue.statusAll },
+            { id: 'COMPLETED', label: t.revenue.statusCompleted },
+            { id: 'PARTIALLY_RETURNED', label: t.revenue.statusPartiallyReturned },
+            { id: 'RETURNED', label: t.revenue.statusReturned },
+          ]}
+          activePill={statusFilter}
+          onPillChange={(id) => setStatusFilter(id as InvoiceStatusFilter)}
         />
       )}
 
@@ -640,7 +776,10 @@ export const RevenueModule: React.FC = () => {
           data={invoices}
           rowKey={(r) => r.id}
           loading={loading}
-          onResetFilters={() => setSearch('')}
+          onResetFilters={() => {
+            setSearch('');
+            setStatusFilter('ALL');
+          }}
         />
       ) : (
         <DataTable
@@ -659,28 +798,12 @@ export const RevenueModule: React.FC = () => {
       >
         <form onSubmit={handleManualSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           {manualErr && <div className="field-error">{manualErr}</div>}
-          <div style={{ display: 'flex', alignItems: 'flex-end', gap: 8 }}>
-            <div style={{ flex: 1 }}>
-              <Select
-                label={lang === 'ar' ? 'تصنيف الإيراد' : 'Revenue Category'}
-                value={revCategoryId}
-                onChange={(e) => setRevCategoryId(e.target.value)}
-                options={revCategories.map((c) => ({ value: c.id, label: lang === 'ar' ? c.nameAr : c.name }))}
-              />
-            </div>
-            {hasPermission('revenue.create') && (
-              <Button
-                type="button"
-                variant="glass"
-                size="sm"
-                icon={<Plus size={14} />}
-                onClick={openCatModal}
-                style={{ marginBottom: 2 }}
-              >
-                {lang === 'ar' ? 'تصنيف' : 'Category'}
-              </Button>
-            )}
-          </div>
+          <Select
+            label={lang === 'ar' ? 'تصنيف الإيراد' : 'Revenue Category'}
+            value={revCategoryId}
+            onChange={(e) => setRevCategoryId(e.target.value)}
+            options={revCategories.map((c) => ({ value: c.id, label: lang === 'ar' ? c.nameAr : c.name }))}
+          />
           <Input
             label={lang === 'ar' ? 'العميل / الجهة الدافعة' : 'Payer / Client'}
             value={payerName}
@@ -739,141 +862,42 @@ export const RevenueModule: React.FC = () => {
         </form>
       </Modal>
 
-      <Modal
-        open={catModalOpen}
-        onClose={() => {
-          setCatModalOpen(false);
-          resetCatForm();
-        }}
-        title={lang === 'ar' ? 'إدارة تصنيفات الإيرادات الأخرى' : 'Manage Other Income Categories'}
-        maxWidth={540}
-      >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          <form onSubmit={handleCatSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            {catErr && <div className="field-error">{catErr}</div>}
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-              <Input
-                label={lang === 'ar' ? 'الاسم بالإنجليزية' : 'English Name'}
-                value={catNameEn}
-                onChange={(e) => setCatNameEn(e.target.value)}
-                placeholder="e.g. Consulting Fee"
-                required
-              />
-              <Input
-                label={lang === 'ar' ? 'الاسم بالعربية' : 'Arabic Name'}
-                value={catNameAr}
-                onChange={(e) => setCatNameAr(e.target.value)}
-                placeholder="مثال: رسوم استشارات"
-                required
-              />
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-              {editingCatId && (
-                <Button type="button" variant="glass" size="sm" onClick={resetCatForm}>
-                  {t.common.cancel}
-                </Button>
-              )}
-              <Button type="submit" variant="primary" size="sm" disabled={catSubmitting}>
-                {editingCatId
-                  ? lang === 'ar'
-                    ? 'حفظ التعديل'
-                    : 'Save Changes'
-                  : lang === 'ar'
-                  ? 'إضافة تصنيف'
-                  : 'Add Category'}
-              </Button>
-            </div>
-          </form>
-
-          <div
-            style={{
-              borderTop: '1px solid var(--border-subtle)',
-              paddingTop: 12,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 8,
-              maxHeight: 280,
-              overflowY: 'auto',
-            }}
-          >
-            <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>
-              {lang === 'ar'
-                ? `التصنيفات الحالية (${revCategories.length})`
-                : `Existing Categories (${revCategories.length})`}
-            </div>
-            {revCategories.length === 0 ? (
-              <div style={{ fontSize: 13, color: 'var(--text-muted)', padding: '8px 0' }}>
-                {lang === 'ar' ? 'لا توجد تصنيفات بعد' : 'No categories yet'}
-              </div>
-            ) : (
-              revCategories.map((cat) => (
-                <div
-                  key={cat.id}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 10,
-                    padding: '8px 10px',
-                    borderRadius: 8,
-                    background: 'var(--bg-subtle, rgba(255,255,255,0.04))',
-                    border:
-                      editingCatId === cat.id
-                        ? '1px solid var(--accent-primary)'
-                        : '1px solid var(--border-subtle)',
-                  }}
-                >
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                    <span style={{ fontSize: 13, fontWeight: 600 }}>{cat.name}</span>
-                    <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{cat.nameAr}</span>
-                  </div>
-                  <Button
-                    type="button"
-                    variant="glass"
-                    size="sm"
-                    icon={<Pencil size={13} />}
-                    onClick={() => handleEditCategory(cat)}
-                  >
-                    {lang === 'ar' ? 'تعديل' : 'Edit'}
-                  </Button>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-      </Modal>
-
-      {previewInvoice && (
-        <InvoicePreviewModal
-          open={true}
-          onClose={() => setPreviewInvoice(null)}
-          invoiceNo={previewInvoice.invoiceNumber}
-          date={previewInvoice.createdAt}
-          clientName={
-            previewInvoice.customer
-              ? lang === 'ar'
-                ? previewInvoice.customer.nameAr
-                : previewInvoice.customer.name
-              : t.pos.walkIn
-          }
-          clientPhone={previewInvoice.customer?.phone ?? undefined}
-          lines={previewInvoice.items.map((it) => {
-            const lineTotal = Number(it.lineTotal);
-            return {
-              sku: it.variant.sku,
-              name: it.variant.product.name,
-              nameAr: it.variant.product.nameAr,
-              qty: it.quantity,
-              unitPrice: it.quantity > 0 ? lineTotal / it.quantity : lineTotal,
-              lineTotal,
-            };
-          })}
-          subtotal={Number(previewInvoice.subtotal)}
-          discount={Number(previewInvoice.discountTotal)}
-          vat={Number(previewInvoice.taxTotal)}
-          total={Number(previewInvoice.grandTotal)}
-        />
-      )}
+      {previewInvoice && (() => {
+        const previewTotals = getInvoiceReturnTotals(previewInvoice);
+        return (
+          <InvoicePreviewModal
+            open={true}
+            onClose={() => setPreviewInvoice(null)}
+            invoiceNo={previewInvoice.invoiceNumber}
+            date={previewInvoice.createdAt}
+            clientName={
+              previewInvoice.customer
+                ? lang === 'ar'
+                  ? previewInvoice.customer.nameAr
+                  : previewInvoice.customer.name
+                : t.pos.walkIn
+            }
+            clientPhone={previewInvoice.customer?.phone ?? undefined}
+            lines={previewInvoice.items.map((it) => {
+              const lineTotal = Number(it.lineTotal);
+              return {
+                sku: it.variant.sku,
+                name: it.variant.product.name,
+                nameAr: it.variant.product.nameAr,
+                qty: it.quantity,
+                unitPrice: it.quantity > 0 ? lineTotal / it.quantity : lineTotal,
+                lineTotal,
+              };
+            })}
+            subtotal={Number(previewInvoice.subtotal)}
+            discount={Number(previewInvoice.discountTotal)}
+            vat={Number(previewInvoice.taxTotal)}
+            total={previewTotals.grandTotal}
+            returnedTotal={previewTotals.returnedTotal}
+            netGrandTotal={previewTotals.netGrandTotal}
+          />
+        );
+      })()}
 
       <Modal
         open={!!returnTarget}
@@ -884,49 +908,81 @@ export const RevenueModule: React.FC = () => {
         <form onSubmit={handleReturnSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           {returnErr && <div className="field-error">{returnErr}</div>}
           <div style={{ fontWeight: 600 }}>{returnTarget?.invoiceNumber}</div>
-          {returnTarget && (
-            <Select
-              label={t.products.name}
-              value={returnItemId}
-              onChange={(e) => setReturnItemId(e.target.value)}
-              options={(returnTarget.items ?? []).map((item) => {
-                const returned = (item.returnItems ?? []).reduce((s, r) => s + r.quantity, 0);
-                const rem = item.quantity - returned;
-                const sku = item.variant?.sku ?? '';
-                const prodName = lang === 'ar' ? (item.variant?.product?.nameAr ?? item.variant?.product?.name ?? '') : (item.variant?.product?.name ?? '');
-                return {
-                  value: item.id,
-                  label: `${sku} — ${prodName} (${lang === 'ar' ? `متبقي ${rem}` : `${rem} left`})`,
-                };
-              })}
-            />
+          {returnTarget && returnableItems.length === 0 ? (
+            <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+              {t.revenue.allItemsReturned}
+            </div>
+          ) : (
+            <>
+              {returnTarget && (
+                <Select
+                  label={t.products.name}
+                  value={selectedReturnable?.item.id ?? ''}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setReturnItemId(nextId);
+                    const nextEntry = returnableItems.find((entry) => entry.item.id === nextId);
+                    if (nextEntry) {
+                      const currentQty = Number(returnQty) || 1;
+                      setReturnQty(String(Math.min(Math.max(1, currentQty), nextEntry.rem)));
+                    }
+                    setReturnErr(null);
+                  }}
+                  options={returnableItems.map(({ item, rem }) => ({
+                    value: item.id,
+                    label: `${item.variant.sku} — ${lang === 'ar' ? item.variant.product.nameAr : item.variant.product.name} (${lang === 'ar' ? `متبقي ${rem}` : `${rem} left`})`,
+                  }))}
+                />
+              )}
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                <Input
+                  label={t.pos.qty}
+                  type="number"
+                  min={1}
+                  max={maxReturnQty}
+                  step={1}
+                  value={returnQty}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    if (raw === '') {
+                      setReturnQty('');
+                      return;
+                    }
+                    const parsed = Number(raw);
+                    if (Number.isNaN(parsed)) return;
+                    const clamped = Math.min(Math.max(1, Math.floor(parsed)), maxReturnQty);
+                    setReturnQty(String(clamped));
+                    setReturnErr(null);
+                  }}
+                />
+                <Select
+                  label={lang === 'ar' ? 'حالة المرتجع' : 'Disposition'}
+                  value={disposition}
+                  onChange={(e) => setDisposition(e.target.value as 'RESELLABLE' | 'DAMAGED' | 'QUARANTINED')}
+                  options={[
+                    { value: 'RESELLABLE', label: lang === 'ar' ? 'صالح لإعادة البيع (يرد للمخزون)' : 'Resellable (Restore Stock)' },
+                    { value: 'DAMAGED', label: lang === 'ar' ? 'تالف' : 'Damaged' },
+                    { value: 'QUARANTINED', label: lang === 'ar' ? 'محجوز للفحص' : 'Quarantined' },
+                  ]}
+                />
+              </div>
+              <Select
+                label={lang === 'ar' ? 'طريقة الاسترداد' : 'Refund Method'}
+                value={refundMethod}
+                onChange={(e) => setRefundMethod(e.target.value)}
+                options={[
+                  { value: 'CASH', label: lang === 'ar' ? 'نقدي' : 'Cash' },
+                  { value: 'CARD', label: lang === 'ar' ? 'بطاقة / مدى' : 'Card' },
+                ]}
+              />
+              <Input label={lang === 'ar' ? 'سبب المرتجع' : 'Reason'} value={returnReason} onChange={(e) => setReturnReason(e.target.value)} />
+            </>
           )}
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <Input label={t.pos.qty} type="number" min={1} value={returnQty} onChange={(e) => setReturnQty(e.target.value)} />
-            <Select
-              label={lang === 'ar' ? 'حالة المرتجع' : 'Disposition'}
-              value={disposition}
-              onChange={(e) => setDisposition(e.target.value as 'RESELLABLE' | 'DAMAGED' | 'QUARANTINED')}
-              options={[
-                { value: 'RESELLABLE', label: lang === 'ar' ? 'صالح لإعادة البيع (يرد للمخزون)' : 'Resellable (Restore Stock)' },
-                { value: 'DAMAGED', label: lang === 'ar' ? 'تالف' : 'Damaged' },
-                { value: 'QUARANTINED', label: lang === 'ar' ? 'محجوز للفحص' : 'Quarantined' },
-              ]}
-            />
-          </div>
-          <Select
-            label={lang === 'ar' ? 'طريقة الاسترداد' : 'Refund Method'}
-            value={refundMethod}
-            onChange={(e) => setRefundMethod(e.target.value)}
-            options={[
-              { value: 'CASH', label: lang === 'ar' ? 'نقدي' : 'Cash' },
-              { value: 'CARD', label: lang === 'ar' ? 'بطاقة / مدى' : 'Card' },
-            ]}
-          />
-          <Input label={lang === 'ar' ? 'سبب المرتجع' : 'Reason'} value={returnReason} onChange={(e) => setReturnReason(e.target.value)} />
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
             <Button type="button" variant="glass" onClick={() => setReturnTarget(null)}>{t.common.cancel}</Button>
-            <Button type="submit" variant="primary">{t.common.confirm}</Button>
+            <Button type="submit" variant="primary" disabled={returnableItems.length === 0}>
+              {t.common.confirm}
+            </Button>
           </div>
         </form>
       </Modal>
