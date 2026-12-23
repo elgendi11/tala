@@ -805,5 +805,125 @@ export class PurchaseFinanceService {
 
     return createdReturn;
   }
+
+  async removeInvoice(actor: AuthenticatedUser, id: string, ipAddress?: string) {
+    const isOwnerOrSuperAdmin =
+      actor.roles.includes('OWNER') || actor.roles.includes('SUPER_ADMIN');
+    if (!isOwnerOrSuperAdmin) {
+      throw new ForbiddenException('Only owners or super admins can delete purchase invoices');
+    }
+
+    const invoice = await this.prisma.purchaseInvoice.findFirst({
+      where: { id, storeId: actor.storeId },
+    });
+    if (!invoice) throw new NotFoundException('Purchase invoice not found');
+
+    const stats = { deletedPayments: 0, deletedReturns: 0 };
+
+    const executeDelete = async (tx: any) => {
+      const payments: Array<{ id: string; amount: any }> = tx.supplierPayment?.findMany
+        ? await tx.supplierPayment.findMany({
+            where: { purchaseInvoiceId: id },
+            select: { id: true, amount: true },
+          })
+        : [];
+      const paymentIds = payments.map((p) => p.id);
+      stats.deletedPayments = paymentIds.length;
+
+      const returns: Array<{ id: string; totalCredit: any }> = tx.purchaseReturn?.findMany
+        ? await tx.purchaseReturn.findMany({
+            where: { purchaseInvoiceId: id },
+            select: { id: true, totalCredit: true },
+          })
+        : [];
+      const returnIds = returns.map((r) => r.id);
+      stats.deletedReturns = returnIds.length;
+
+      if (paymentIds.length > 0) {
+        let cashMovementIds: string[] = [];
+        if (tx.financialMovement?.findMany) {
+          const fms: Array<{ cashMovementId: string | null }> =
+            await tx.financialMovement.findMany({
+              where: {
+                sourceType: 'SUPPLIER_PAYMENT',
+                sourceId: { in: paymentIds },
+              },
+              select: { cashMovementId: true },
+            });
+          cashMovementIds = fms
+            .map((fm) => fm.cashMovementId)
+            .filter((cmId): cmId is string => Boolean(cmId));
+        }
+
+        if (tx.financialMovement?.deleteMany) {
+          await tx.financialMovement.deleteMany({
+            where: {
+              sourceType: 'SUPPLIER_PAYMENT',
+              sourceId: { in: paymentIds },
+            },
+          });
+        }
+
+        if (tx.cashMovement?.deleteMany) {
+          const cashOr: any[] = [{ referenceId: { in: paymentIds } }];
+          if (cashMovementIds.length > 0) {
+            cashOr.push({ id: { in: cashMovementIds } });
+          }
+          await tx.cashMovement.deleteMany({ where: { OR: cashOr } });
+        }
+
+        if (tx.supplierPayment?.deleteMany) {
+          await tx.supplierPayment.deleteMany({
+            where: { id: { in: paymentIds } },
+          });
+        }
+      }
+
+      if (returnIds.length > 0 && tx.purchaseReturn?.deleteMany) {
+        await tx.purchaseReturn.deleteMany({ where: { id: { in: returnIds } } });
+      }
+
+      await tx.purchaseInvoice.delete({ where: { id } });
+
+      // Reconcile supplier payable balance
+      const sumPaid = payments.reduce((s, p) => s + Number(p.amount ?? 0), 0);
+      const sumReturned = returns.reduce((s, r) => s + Number(r.totalCredit ?? 0), 0);
+      const balanceDelta = roundMoney(-Number(invoice.totalAmount) + sumPaid + sumReturned);
+
+      if (balanceDelta !== 0 && tx.supplier?.findUnique && tx.supplier?.update) {
+        const supplier = await tx.supplier.findUnique({ where: { id: invoice.supplierId } });
+        if (supplier) {
+          await tx.supplier.update({
+            where: { id: invoice.supplierId },
+            data: { balance: roundMoney(Number(supplier.balance) + balanceDelta) },
+          });
+        }
+      }
+    };
+
+    if (typeof this.prisma.$transaction === 'function') {
+      await this.prisma.$transaction(async (tx) => executeDelete(tx));
+    } else {
+      await executeDelete(this.prisma);
+    }
+
+    await this.auditService.log({
+      storeId: actor.storeId,
+      userId: actor.id,
+      action: 'PURCHASE_INVOICE_DELETED',
+      entityType: 'PurchaseInvoice',
+      entityId: id,
+      beforeData: {
+        invoiceNumber: invoice.invoiceNumber,
+        supplierId: invoice.supplierId,
+        totalAmount: Number(invoice.totalAmount),
+        paidAmount: Number(invoice.paidAmount),
+        ...stats,
+      },
+      ipAddress,
+    });
+
+    return { deleted: true, id };
+  }
 }
 

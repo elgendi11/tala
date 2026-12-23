@@ -76,8 +76,10 @@ export class SuppliersController {
   }
 
   @Delete(':id')
-  @RequirePermissions('suppliers.edit')
-  @ApiOperation({ summary: 'Delete supplier if no financial or procurement records exist' })
+  @ApiOperation({
+    summary:
+      'Delete supplier (owners/super admins can force-delete any supplier including linked procurement records)',
+  })
   remove(
     @CurrentUser() actor: AuthenticatedUser,
     @Param('id', ParseUUIDPipe) id: string,

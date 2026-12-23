@@ -1,4 +1,9 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { AuthenticatedUser } from '../auth/decorators/current-user.decorator';
@@ -216,6 +221,16 @@ export class SuppliersService {
   }
 
   async remove(actor: AuthenticatedUser, id: string, ipAddress?: string) {
+    const isOwnerOrSuperAdmin =
+      actor.roles.includes('OWNER') || actor.roles.includes('SUPER_ADMIN');
+    const canEditSuppliers =
+      actor.permissions.includes('suppliers.edit') ||
+      actor.permissions.includes('suppliers:edit');
+
+    if (!isOwnerOrSuperAdmin && !canEditSuppliers) {
+      throw new ForbiddenException('Missing required permission');
+    }
+
     const existing = await this.prisma.supplier.findUnique({
       where: { id },
       include: {
@@ -243,13 +258,102 @@ export class SuppliersService {
       (counts.payments ?? 0) +
       (counts.purchaseReturns ?? 0);
 
-    if (totalLinked > 0) {
+    if (totalLinked > 0 && !isOwnerOrSuperAdmin) {
       throw new BadRequestException(
         'Cannot delete a supplier with recorded purchase orders, invoices, payments, or returns; archive instead'
       );
     }
 
-    await this.prisma.supplier.delete({ where: { id } });
+    const executeDelete = async (tx: any) => {
+      if (totalLinked > 0) {
+        const linkedPayments: Array<{ id: string }> = tx.supplierPayment?.findMany
+          ? await tx.supplierPayment.findMany({
+              where: { supplierId: id },
+              select: { id: true },
+            })
+          : [];
+        const paymentIds = linkedPayments.map((p) => p.id);
+
+        const linkedPOs: Array<{ id: string }> = tx.purchaseOrder?.findMany
+          ? await tx.purchaseOrder.findMany({
+              where: { supplierId: id },
+              select: { id: true },
+            })
+          : [];
+        const poIds = linkedPOs.map((po) => po.id);
+
+        if (paymentIds.length > 0) {
+          let cashMovementIds: string[] = [];
+          if (tx.financialMovement?.findMany) {
+            const fms: Array<{ cashMovementId: string | null }> =
+              await tx.financialMovement.findMany({
+                where: {
+                  sourceType: 'SUPPLIER_PAYMENT',
+                  sourceId: { in: paymentIds },
+                },
+                select: { cashMovementId: true },
+              });
+            cashMovementIds = fms
+              .map((fm) => fm.cashMovementId)
+              .filter((cmId): cmId is string => Boolean(cmId));
+          }
+
+          if (tx.financialMovement?.deleteMany) {
+            await tx.financialMovement.deleteMany({
+              where: {
+                sourceType: 'SUPPLIER_PAYMENT',
+                sourceId: { in: paymentIds },
+              },
+            });
+          }
+
+          if (tx.cashMovement?.deleteMany) {
+            const cashOr: any[] = [{ referenceId: { in: paymentIds } }];
+            if (cashMovementIds.length > 0) {
+              cashOr.push({ id: { in: cashMovementIds } });
+            }
+            await tx.cashMovement.deleteMany({ where: { OR: cashOr } });
+          }
+
+          if (tx.supplierPayment?.deleteMany) {
+            await tx.supplierPayment.deleteMany({ where: { supplierId: id } });
+          }
+        }
+
+        if (tx.purchaseReturn?.deleteMany) {
+          await tx.purchaseReturn.deleteMany({ where: { supplierId: id } });
+        }
+
+        if (tx.purchaseInvoice?.deleteMany) {
+          await tx.purchaseInvoice.deleteMany({ where: { supplierId: id } });
+        }
+
+        if (poIds.length > 0 && tx.goodsReceipt?.deleteMany) {
+          await tx.goodsReceipt.deleteMany({
+            where: { purchaseOrderId: { in: poIds } },
+          });
+        }
+
+        if (tx.purchaseOrder?.deleteMany) {
+          await tx.purchaseOrder.deleteMany({ where: { supplierId: id } });
+        }
+      }
+
+      if (tx.expense?.updateMany) {
+        await tx.expense.updateMany({
+          where: { supplierId: id },
+          data: { supplierId: null },
+        });
+      }
+
+      await tx.supplier.delete({ where: { id } });
+    };
+
+    if (typeof this.prisma.$transaction === 'function') {
+      await this.prisma.$transaction(async (tx) => executeDelete(tx));
+    } else {
+      await executeDelete(this.prisma);
+    }
 
     await this.auditService.log({
       storeId: actor.storeId,
@@ -261,6 +365,15 @@ export class SuppliersService {
         name: existing.name,
         nameAr: existing.nameAr,
         openingBalance: Number(existing.openingBalance),
+        ...(totalLinked > 0
+          ? {
+              forceDeletedByOwner: true,
+              deletedPurchaseOrders: counts.purchaseOrders ?? 0,
+              deletedPurchaseInvoices: counts.purchaseInvoices ?? 0,
+              deletedPayments: counts.payments ?? 0,
+              deletedPurchaseReturns: counts.purchaseReturns ?? 0,
+            }
+          : {}),
       },
       ipAddress,
     });

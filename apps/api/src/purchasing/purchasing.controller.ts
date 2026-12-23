@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
@@ -115,6 +116,19 @@ export class PurchasingController {
     return this.purchasesService.cancel(actor, id, dto.reason, req.ip);
   }
 
+  @Delete('purchases/:id')
+  @ApiOperation({
+    summary:
+      'Delete purchase order (owners/super admins can delete any purchase order and reconcile linked records)',
+  })
+  removePO(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Req() req: Request
+  ) {
+    return this.purchasesService.remove(actor, id, req.ip);
+  }
+
   // Goods Receipts
   @Get('goods-receipts')
   @RequirePermissions('purchases.view')
@@ -151,6 +165,18 @@ export class PurchasingController {
     @Req() req: Request
   ) {
     return this.financeService.createInvoice(actor, dto, req.ip);
+  }
+
+  @Delete('purchase-invoices/:id')
+  @ApiOperation({
+    summary: 'Delete supplier purchase invoice and reconcile supplier balance (owner/super admin only)',
+  })
+  removeInvoice(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Req() req: Request
+  ) {
+    return this.financeService.removeInvoice(actor, id, req.ip);
   }
 
   // Supplier Payments

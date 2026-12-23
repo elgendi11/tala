@@ -13,8 +13,14 @@ function createProcurementPrismaMock() {
   const users: any[] = [];
   const roles = [
     { id: 'r-sa', code: 'SUPER_ADMIN', name: 'Super Admin', nameAr: 'مدير النظام' },
+    { id: 'r-own', code: 'OWNER', name: 'Owner', nameAr: 'المالك' },
+    { id: 'r-mgr', code: 'STORE_MANAGER', name: 'Store Manager', nameAr: 'مدير المتجر' },
     { id: 'r-csh', code: 'CASHIER', name: 'Cashier', nameAr: 'أمين صندوق' },
   ];
+  const rolePermissions: Record<string, string[]> = {
+    'r-own': ['suppliers.view', 'suppliers.create', 'suppliers.edit'],
+    'r-mgr': ['suppliers.view', 'suppliers.create', 'suppliers.edit'],
+  };
   const userRoles: any[] = [];
   const refreshTokens: any[] = [];
   const categories: any[] = [{ id: crypto.randomUUID(), code: 'WATCHES', name: 'Watches', nameAr: 'ساعات', isActive: true }];
@@ -81,7 +87,14 @@ function createProcurementPrismaMock() {
           ...u,
           roles: userRoles
             .filter((ur) => ur.userId === u.id)
-            .map((ur) => ({ role: { ...roles.find((r) => r.id === ur.roleId), permissions: [] } })),
+            .map((ur) => ({
+              role: {
+                ...roles.find((r) => r.id === ur.roleId),
+                permissions: (rolePermissions[ur.roleId] ?? []).map((code) => ({
+                  permission: { code },
+                })),
+              },
+            })),
         };
       },
       create: async ({ data }: any) => {
@@ -197,7 +210,10 @@ function createProcurementPrismaMock() {
       },
     },
     purchaseOrder: {
-      findMany: async () => purchaseOrders.map(hydratePO),
+      findMany: async ({ where }: any = {}) =>
+        purchaseOrders
+          .filter((po) => !where?.supplierId || po.supplierId === where.supplierId)
+          .map(hydratePO),
       count: async () => purchaseOrders.length,
       findFirst: async ({ where }: any) => {
         const po = purchaseOrders.find((x) => x.id === where.id && x.storeId === where.storeId);
@@ -226,6 +242,26 @@ function createProcurementPrismaMock() {
           }
         }
         return hydratePO(po);
+      },
+      delete: async ({ where }: any) => {
+        const idx = purchaseOrders.findIndex((x) => x.id === where.id);
+        if (idx === -1) throw new Error('Not found');
+        const [removed] = purchaseOrders.splice(idx, 1);
+        for (let j = purchaseOrderItems.length - 1; j >= 0; j--) {
+          if (purchaseOrderItems[j].purchaseOrderId === removed.id) purchaseOrderItems.splice(j, 1);
+        }
+        return removed;
+      },
+      deleteMany: async ({ where }: any) => {
+        for (let i = purchaseOrders.length - 1; i >= 0; i--) {
+          if (!where?.supplierId || purchaseOrders[i].supplierId === where.supplierId) {
+            const poId = purchaseOrders[i].id;
+            purchaseOrders.splice(i, 1);
+            for (let j = purchaseOrderItems.length - 1; j >= 0; j--) {
+              if (purchaseOrderItems[j].purchaseOrderId === poId) purchaseOrderItems.splice(j, 1);
+            }
+          }
+        }
       },
     },
     purchaseOrderItem: {
@@ -258,10 +294,26 @@ function createProcurementPrismaMock() {
         }
         return { ...gr, items: createdItems };
       },
+      deleteMany: async ({ where }: any) => {
+        const poIds: string[] | undefined = where?.purchaseOrderId?.in;
+        for (let i = goodsReceipts.length - 1; i >= 0; i--) {
+          if (!poIds || poIds.includes(goodsReceipts[i].purchaseOrderId)) {
+            const grId = goodsReceipts[i].id;
+            goodsReceipts.splice(i, 1);
+            for (let j = goodsReceiptItems.length - 1; j >= 0; j--) {
+              if (goodsReceiptItems[j].goodsReceiptId === grId) goodsReceiptItems.splice(j, 1);
+            }
+          }
+        }
+      },
     },
     purchaseInvoice: {
-      findMany: async ({ where }: any) =>
-        purchaseInvoices.filter((i) => (!where.supplierId || i.supplierId === where.supplierId)),
+      findMany: async ({ where }: any = {}) =>
+        purchaseInvoices.filter(
+          (i) =>
+            (!where?.supplierId || i.supplierId === where.supplierId) &&
+            (!where?.purchaseOrderId || i.purchaseOrderId === where.purchaseOrderId)
+        ),
       findUnique: async ({ where }: any) => {
         const k = where.supplierId_invoiceNumber;
         return purchaseInvoices.find((i) => i.supplierId === k.supplierId && i.invoiceNumber === k.invoiceNumber) || null;
@@ -270,7 +322,7 @@ function createProcurementPrismaMock() {
         purchaseInvoices.find(
           (i) =>
             i.id === where.id &&
-            i.supplierId === where.supplierId &&
+            (!where.supplierId || i.supplierId === where.supplierId) &&
             (!where.storeId || i.storeId === where.storeId)
         ) || null,
       create: async ({ data }: any) => {
@@ -283,13 +335,33 @@ function createProcurementPrismaMock() {
         Object.assign(inv, data);
         return inv;
       },
+      delete: async ({ where }: any) => {
+        const idx = purchaseInvoices.findIndex((i) => i.id === where.id);
+        if (idx === -1) throw new Error('Not found');
+        return purchaseInvoices.splice(idx, 1)[0];
+      },
+      deleteMany: async ({ where }: any) => {
+        const ids: string[] | undefined = where?.id?.in;
+        for (let i = purchaseInvoices.length - 1; i >= 0; i--) {
+          if (
+            (!where?.supplierId || purchaseInvoices[i].supplierId === where.supplierId) &&
+            (!ids || ids.includes(purchaseInvoices[i].id))
+          ) {
+            purchaseInvoices.splice(i, 1);
+          }
+        }
+      },
     },
     supplierPayment: {
       findMany: async ({ where }: any) =>
         supplierPayments.filter(
           (p) =>
             (!where?.supplierId || p.supplierId === where.supplierId) &&
-            (!where?.storeId || p.storeId === where.storeId)
+            (!where?.storeId || p.storeId === where.storeId) &&
+            (!where?.purchaseInvoiceId ||
+              (typeof where.purchaseInvoiceId === 'string'
+                ? p.purchaseInvoiceId === where.purchaseInvoiceId
+                : where.purchaseInvoiceId?.in?.includes(p.purchaseInvoiceId)))
         ),
       findFirst: async ({ where }: any) =>
         supplierPayments.find(
@@ -308,6 +380,17 @@ function createProcurementPrismaMock() {
         const p = supplierPayments.find((x) => x.id === where.id);
         Object.assign(p, data, { updatedAt: new Date() });
         return p;
+      },
+      deleteMany: async ({ where }: any) => {
+        const ids: string[] | undefined = where?.id?.in;
+        for (let i = supplierPayments.length - 1; i >= 0; i--) {
+          if (
+            (!where?.supplierId || supplierPayments[i].supplierId === where.supplierId) &&
+            (!ids || ids.includes(supplierPayments[i].id))
+          ) {
+            supplierPayments.splice(i, 1);
+          }
+        }
       },
     },
     payment: {
@@ -332,7 +415,15 @@ function createProcurementPrismaMock() {
     purchaseReturn: {
       findMany: async ({ where }: any) =>
         purchaseReturns
-          .filter((r) => (!where.supplierId || r.supplierId === where.supplierId) && (!where.purchaseInvoiceId || r.purchaseInvoiceId === where.purchaseInvoiceId))
+          .filter(
+            (r) =>
+              (!where?.supplierId || r.supplierId === where.supplierId) &&
+              (!where?.purchaseOrderId || r.purchaseOrderId === where.purchaseOrderId) &&
+              (!where?.purchaseInvoiceId ||
+                (typeof where.purchaseInvoiceId === 'string'
+                  ? r.purchaseInvoiceId === where.purchaseInvoiceId
+                  : where.purchaseInvoiceId?.in?.includes(r.purchaseInvoiceId)))
+          )
           .map((r) => ({ ...r, items: purchaseReturnItems.filter((i) => i.purchaseReturnId === r.id) })),
       create: async ({ data }: any) => {
         const { items, ...fields } = data;
@@ -345,6 +436,17 @@ function createProcurementPrismaMock() {
           createdItems.push(item);
         }
         return { ...pr, items: createdItems };
+      },
+      deleteMany: async ({ where }: any) => {
+        for (let i = purchaseReturns.length - 1; i >= 0; i--) {
+          if (!where?.supplierId || purchaseReturns[i].supplierId === where.supplierId) {
+            const prId = purchaseReturns[i].id;
+            purchaseReturns.splice(i, 1);
+            for (let j = purchaseReturnItems.length - 1; j >= 0; j--) {
+              if (purchaseReturnItems[j].purchaseReturnId === prId) purchaseReturnItems.splice(j, 1);
+            }
+          }
+        }
       },
     },
     cashMovement: {
@@ -363,10 +465,27 @@ function createProcurementPrismaMock() {
         if (idx !== -1) return cashMovements.splice(idx, 1)[0];
         return null;
       },
+      deleteMany: async ({ where }: any) => {
+        const orList: any[] = where?.OR ?? [];
+        for (let i = cashMovements.length - 1; i >= 0; i--) {
+          const cm = cashMovements[i];
+          const matches = orList.some(
+            (cond) =>
+              (cond.referenceId?.in && cond.referenceId.in.includes(cm.referenceId)) ||
+              (cond.id?.in && cond.id.in.includes(cm.id))
+          );
+          if (matches) cashMovements.splice(i, 1);
+        }
+      },
     },
     financialMovement: {
       findMany: async ({ where }: any) =>
-        financialMovements.filter((fm) => !where?.storeId || fm.storeId === where.storeId),
+        financialMovements.filter(
+          (fm) =>
+            (!where?.storeId || fm.storeId === where.storeId) &&
+            (!where?.sourceType || fm.sourceType === where.sourceType) &&
+            (!where?.sourceId?.in || where.sourceId.in.includes(fm.sourceId))
+        ),
       findFirst: async ({ where }: any) =>
         financialMovements.find(
           (fm) =>
@@ -382,6 +501,17 @@ function createProcurementPrismaMock() {
         const fm = financialMovements.find((x) => x.id === where.id);
         if (fm) Object.assign(fm, data);
         return fm;
+      },
+      deleteMany: async ({ where }: any) => {
+        for (let i = financialMovements.length - 1; i >= 0; i--) {
+          const fm = financialMovements[i];
+          if (
+            (!where?.sourceType || fm.sourceType === where.sourceType) &&
+            (!where?.sourceId?.in || where.sourceId.in.includes(fm.sourceId))
+          ) {
+            financialMovements.splice(i, 1);
+          }
+        }
       },
     },
     auditLog: {
@@ -405,6 +535,8 @@ describe('Phase E: Supplier & Procurement Acceptance Scenario', () => {
   let app: INestApplication;
   let prismaMock: ReturnType<typeof createProcurementPrismaMock>;
   let adminToken: string;
+  let ownerToken: string;
+  let managerToken: string;
   let cashierToken: string;
   let variantId: string;
   let supplierId: string;
@@ -437,6 +569,26 @@ describe('Phase E: Supplier & Procurement Acceptance Scenario', () => {
         roles: { create: [{ roleId: 'r-csh' }] },
       },
     });
+    await prismaMock.user.create({
+      data: {
+        storeId: prismaMock.storeId,
+        email: 'owner@tala.luxury',
+        passwordHash: adminHash,
+        fullName: 'Owner',
+        fullNameAr: 'المالك',
+        roles: { create: [{ roleId: 'r-own' }] },
+      },
+    });
+    await prismaMock.user.create({
+      data: {
+        storeId: prismaMock.storeId,
+        email: 'manager@tala.luxury',
+        passwordHash: adminHash,
+        fullName: 'Store Manager',
+        fullNameAr: 'مدير المتجر',
+        roles: { create: [{ roleId: 'r-mgr' }] },
+      },
+    });
 
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
@@ -456,6 +608,18 @@ describe('Phase E: Supplier & Procurement Acceptance Scenario', () => {
       .send({ email: 'admin@tala.luxury', password: 'Admin@2026!' })
       .expect(200);
     adminToken = adminLogin.body.accessToken;
+
+    const ownerLogin = await request(app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({ email: 'owner@tala.luxury', password: 'Admin@2026!' })
+      .expect(200);
+    ownerToken = ownerLogin.body.accessToken;
+
+    const managerLogin = await request(app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({ email: 'manager@tala.luxury', password: 'Admin@2026!' })
+      .expect(200);
+    managerToken = managerLogin.body.accessToken;
 
     const cashierLogin = await request(app.getHttpServer())
       .post('/api/v1/auth/login')
@@ -1198,11 +1362,15 @@ describe('Phase E: Supplier & Procurement Acceptance Scenario', () => {
       .expect(201);
     expect(pay.body.reference).toMatch(/^SPAY-\d{4}-\d{6}$/);
 
-    // 4. Cannot hard-delete supplier that has payments -> 400
+    // 4. Non-owner with suppliers.edit cannot hard-delete supplier that has payments -> 400; cashier -> 403
     await request(app.getHttpServer())
       .delete(`/api/v1/suppliers/${sup.body.id}`)
-      .set('Authorization', `Bearer ${adminToken}`)
+      .set('Authorization', `Bearer ${managerToken}`)
       .expect(400);
+    await request(app.getHttpServer())
+      .delete(`/api/v1/suppliers/${sup.body.id}`)
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .expect(403);
 
     // 5. Edit supplier payment: change amount 1500 -> 2000 AND switch CASH -> BANK_TRANSFER
     const editedPay = await request(app.getHttpServer())
@@ -1244,8 +1412,105 @@ describe('Phase E: Supplier & Procurement Acceptance Scenario', () => {
       .expect(201);
     const delRes = await request(app.getHttpServer())
       .delete(`/api/v1/suppliers/${tempSup.body.id}`)
-      .set('Authorization', `Bearer ${adminToken}`)
+      .set('Authorization', `Bearer ${managerToken}`)
       .expect(200);
     expect(delRes.body.deleted).toBe(true);
+
+    // 7. OWNER can force-delete ANY supplier even with recorded payments/orders/invoices -> 200
+    const ownerDelRes = await request(app.getHttpServer())
+      .delete(`/api/v1/suppliers/${sup.body.id}`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .expect(200);
+    expect(ownerDelRes.body.deleted).toBe(true);
+    expect(ownerDelRes.body.id).toBe(sup.body.id);
+
+    // Verify supplier is gone and its linked payments & financial movements were cleaned up
+    await request(app.getHttpServer())
+      .get(`/api/v1/suppliers/${sup.body.id}`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .expect(404);
+    expect(prismaMock.supplierPayments.some((p: any) => p.supplierId === sup.body.id)).toBe(false);
+    expect(prismaMock.financialMovements.some((fm: any) => fm.sourceId === pay.body.id)).toBe(false);
+  });
+
+  it('20. Owner can delete Purchase Orders and Purchase Invoices with automatic balance & movement reconciliation', async () => {
+    const sup = await request(app.getHttpServer())
+      .post('/api/v1/suppliers')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ name: 'Delete PO Supplier', nameAr: 'مورد حذف المشتريات', openingBalance: 0 })
+      .expect(201);
+
+    // Create & approve PO #1, register credit invoice (6,000 EGP), pay 2,000 EGP -> balance = 4,000
+    const po1 = await request(app.getHttpServer())
+      .post('/api/v1/purchases')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        supplierId: sup.body.id,
+        paymentType: 'CREDIT',
+        items: [{ variantId, orderedQty: 6, unitCost: 1000 }],
+      })
+      .expect(201);
+    await request(app.getHttpServer())
+      .post(`/api/v1/purchases/${po1.body.id}/approve`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+
+    const inv1 = await request(app.getHttpServer())
+      .post('/api/v1/purchase-invoices')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        supplierId: sup.body.id,
+        purchaseOrderId: po1.body.id,
+        invoiceNumber: 'INV-DEL-001',
+        subtotal: 6000,
+      })
+      .expect(201);
+
+    await request(app.getHttpServer())
+      .post('/api/v1/supplier-payments')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        supplierId: sup.body.id,
+        purchaseInvoiceId: inv1.body.id,
+        amount: 2000,
+        method: 'BANK_TRANSFER',
+        idempotencyKey: 'del-po-pay-1',
+      })
+      .expect(201);
+
+    // Cashier & non-owner manager cannot delete purchase invoice -> 403
+    await request(app.getHttpServer())
+      .delete(`/api/v1/purchase-invoices/${inv1.body.id}`)
+      .set('Authorization', `Bearer ${managerToken}`)
+      .expect(403);
+
+    // Owner deletes the invoice -> 200 and supplier balance returns to 0
+    const delInv = await request(app.getHttpServer())
+      .delete(`/api/v1/purchase-invoices/${inv1.body.id}`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .expect(200);
+    expect(delInv.body.deleted).toBe(true);
+
+    const supAfterInv = await request(app.getHttpServer())
+      .get(`/api/v1/suppliers/${sup.body.id}`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .expect(200);
+    expect(Number(supAfterInv.body.balance)).toBe(0);
+
+    // Cashier cannot delete PO -> 403; Owner deletes approved PO -> 200
+    await request(app.getHttpServer())
+      .delete(`/api/v1/purchases/${po1.body.id}`)
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .expect(403);
+    const delPo = await request(app.getHttpServer())
+      .delete(`/api/v1/purchases/${po1.body.id}`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .expect(200);
+    expect(delPo.body.deleted).toBe(true);
+
+    await request(app.getHttpServer())
+      .get(`/api/v1/purchases/${po1.body.id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(404);
   });
 });

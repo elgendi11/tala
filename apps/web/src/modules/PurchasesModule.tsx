@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Plus, PackageCheck, CheckCircle2, XCircle, Send, FileText, CreditCard, Pencil } from 'lucide-react';
+import { Plus, PackageCheck, CheckCircle2, XCircle, Send, FileText, CreditCard, Pencil, Trash2 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { PageHeader } from '../components/ui/PageHeader';
@@ -8,6 +8,7 @@ import { DataTable, Column } from '../components/ui/DataTable';
 import { Badge } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
 import { Modal } from '../components/ui/Modal';
+import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { Input, Select } from '../components/ui/Input';
 import { apiRequest, ApiError } from '../services/apiClient';
 import { formatLocalizedDate, formatStatusLabel } from '../utils/i18nFormatters';
@@ -70,7 +71,10 @@ interface ReceiveLineState {
 
 export const PurchasesModule: React.FC = () => {
   const { t, lang, formatMoney, pushNotification, globalSearch, setGlobalSearch } = useApp();
-  const { hasPermission } = useAuth();
+  const { user, hasPermission } = useAuth();
+  const isOwnerOrSuperAdmin = Boolean(
+    user?.roles?.includes('OWNER') || user?.roles?.includes('SUPER_ADMIN')
+  );
 
   const [tab, setTab] = useState<'orders' | 'invoices'>('orders');
   const [orders, setOrders] = useState<ApiPurchaseOrder[]>([]);
@@ -118,6 +122,10 @@ export const PurchasesModule: React.FC = () => {
   const [payReference, setPayReference] = useState('');
   const [paySubmitting, setPaySubmitting] = useState(false);
   const [payErr, setPayErr] = useState<string | null>(null);
+
+  // Delete confirmation targets
+  const [deletePO, setDeletePO] = useState<ApiPurchaseOrder | null>(null);
+  const [deleteInvoice, setDeleteInvoice] = useState<ApiPurchaseInvoice | null>(null);
 
   useEffect(() => {
     if (globalSearch) {
@@ -549,6 +557,18 @@ export const PurchasesModule: React.FC = () => {
               {t.common.cancel}
             </Button>
           )}
+          {(isOwnerOrSuperAdmin ||
+            ((r.status === 'DRAFT' || r.status === 'CANCELLED') && hasPermission('purchases.cancel'))) && (
+            <Button
+              variant="danger"
+              size="sm"
+              icon={<Trash2 size={13} />}
+              title={lang === 'ar' ? 'حذف السجل' : 'Delete Record'}
+              onClick={() => setDeletePO(r)}
+            >
+              {lang === 'ar' ? 'حذف' : 'Delete'}
+            </Button>
+          )}
         </div>
       ),
     },
@@ -616,22 +636,37 @@ export const PurchasesModule: React.FC = () => {
       align: 'end',
       render: (r) => {
         const rem = Math.max(0, Number(r.totalAmount) - Number(r.paidAmount));
-        return rem > 0 && hasPermission('supplier_payments.create') ? (
-          <Button
-            variant="primary"
-            size="sm"
-            icon={<CreditCard size={13} />}
-            onClick={() => {
-              setPayInvoice(r);
-              setPayAmount(String(rem));
-              setPayMethod('BANK_TRANSFER');
-              setPayReference('');
-              setPayErr(null);
-            }}
-          >
-            {lang === 'ar' ? 'سداد' : 'Pay'}
-          </Button>
-        ) : null;
+        return (
+          <div className="table-actions">
+            {rem > 0 && hasPermission('supplier_payments.create') && (
+              <Button
+                variant="primary"
+                size="sm"
+                icon={<CreditCard size={13} />}
+                onClick={() => {
+                  setPayInvoice(r);
+                  setPayAmount(String(rem));
+                  setPayMethod('BANK_TRANSFER');
+                  setPayReference('');
+                  setPayErr(null);
+                }}
+              >
+                {lang === 'ar' ? 'سداد' : 'Pay'}
+              </Button>
+            )}
+            {isOwnerOrSuperAdmin && (
+              <Button
+                variant="danger"
+                size="sm"
+                icon={<Trash2 size={13} />}
+                title={lang === 'ar' ? 'حذف الفاتورة' : 'Delete Invoice'}
+                onClick={() => setDeleteInvoice(r)}
+              >
+                {lang === 'ar' ? 'حذف' : 'Delete'}
+              </Button>
+            )}
+          </div>
+        );
       },
     },
   ];
@@ -977,6 +1012,80 @@ export const PurchasesModule: React.FC = () => {
           </div>
         </form>
       </Modal>
+
+      <ConfirmDialog
+        open={!!deletePO}
+        onClose={() => setDeletePO(null)}
+        onConfirm={async () => {
+          if (!deletePO) return;
+          try {
+            await apiRequest(`/v1/purchases/${deletePO.id}`, { method: 'DELETE' });
+            setDeletePO(null);
+            pushNotification({
+              title: 'Purchase Order Deleted',
+              titleAr: 'تم حذف أمر الشراء',
+              message: `${deletePO.poNumber} has been permanently deleted.`,
+              messageAr: `تم حذف أمر الشراء ${deletePO.poNumber} نهائياً.`,
+              type: 'success',
+            });
+            await loadData();
+          } catch (err) {
+            setDeletePO(null);
+            pushNotification({
+              title: 'Cannot Delete Purchase Order',
+              titleAr: 'تعذر حذف أمر الشراء',
+              message: err instanceof ApiError ? err.message : 'Unable to delete purchase order',
+              messageAr: err instanceof ApiError ? err.message : 'تعذر حذف أمر الشراء',
+              type: 'danger',
+            });
+          }
+        }}
+        title={lang === 'ar' ? 'حذف أمر الشراء نهائياً' : 'Delete Purchase Order'}
+        message={
+          isOwnerOrSuperAdmin
+            ? lang === 'ar'
+              ? `هل أنت متأكد من حذف أمر الشراء "${deletePO?.poNumber ?? ''}" نهائياً؟ سيتم حذف أي إيصالات استلام أو فواتير أو دفعات مرتبطة به وتسوية رصيد المورد تلقائياً.`
+              : `Are you sure you want to permanently delete "${deletePO?.poNumber ?? ''}"? Any linked receipts, invoices, and payments will also be deleted and supplier balance reconciled.`
+            : lang === 'ar'
+            ? `هل أنت متأكد من حذف أمر الشراء "${deletePO?.poNumber ?? ''}" نهائياً؟`
+            : `Are you sure you want to permanently delete "${deletePO?.poNumber ?? ''}"?`
+        }
+      />
+
+      <ConfirmDialog
+        open={!!deleteInvoice}
+        onClose={() => setDeleteInvoice(null)}
+        onConfirm={async () => {
+          if (!deleteInvoice) return;
+          try {
+            await apiRequest(`/v1/purchase-invoices/${deleteInvoice.id}`, { method: 'DELETE' });
+            setDeleteInvoice(null);
+            pushNotification({
+              title: 'Purchase Invoice Deleted',
+              titleAr: 'تم حذف فاتورة المشتريات',
+              message: `${deleteInvoice.invoiceNumber} has been permanently deleted.`,
+              messageAr: `تم حذف الفاتورة ${deleteInvoice.invoiceNumber} نهائياً وتسوية رصيد المورد.`,
+              type: 'success',
+            });
+            await loadData();
+          } catch (err) {
+            setDeleteInvoice(null);
+            pushNotification({
+              title: 'Cannot Delete Purchase Invoice',
+              titleAr: 'تعذر حذف فاتورة المشتريات',
+              message: err instanceof ApiError ? err.message : 'Unable to delete purchase invoice',
+              messageAr: err instanceof ApiError ? err.message : 'تعذر حذف فاتورة المشتريات',
+              type: 'danger',
+            });
+          }
+        }}
+        title={lang === 'ar' ? 'حذف فاتورة المشتريات نهائياً' : 'Delete Purchase Invoice'}
+        message={
+          lang === 'ar'
+            ? `هل أنت متأكد من حذف الفاتورة "${deleteInvoice?.invoiceNumber ?? ''}" نهائياً؟ سيتم حذف الدفعات والمرتجعات المرتبطة بها وتسوية رصيد المورد والخزينة تلقائياً.`
+            : `Are you sure you want to permanently delete invoice "${deleteInvoice?.invoiceNumber ?? ''}"? Linked payments and returns will be removed and supplier/treasury balances reconciled.`
+        }
+      />
     </div>
   );
 };

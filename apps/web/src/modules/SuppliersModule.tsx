@@ -90,7 +90,10 @@ function toDateInputValue(iso?: string | null): string {
 
 export const SuppliersModule: React.FC = () => {
   const { t, lang, formatMoney, pushNotification, globalSearch, setGlobalSearch } = useApp();
-  const { hasPermission } = useAuth();
+  const { user, hasPermission } = useAuth();
+  const isOwnerOrSuperAdmin = Boolean(
+    user?.roles?.includes('OWNER') || user?.roles?.includes('SUPER_ADMIN')
+  );
 
   const [suppliers, setSuppliers] = useState<ApiSupplier[]>([]);
   const [loading, setLoading] = useState(true);
@@ -496,10 +499,12 @@ export const SuppliersModule: React.FC = () => {
               <Button variant="glass" size="sm" icon={<Archive size={13} />} onClick={() => setArchiveTarget(r)}>
                 {lang === 'ar' ? 'أرشفة' : 'Archive'}
               </Button>
-              <Button variant="danger" size="sm" icon={<Trash2 size={13} />} onClick={() => setDeleteTarget(r)}>
-                {lang === 'ar' ? 'حذف' : 'Delete'}
-              </Button>
             </>
+          )}
+          {(isOwnerOrSuperAdmin || hasPermission('suppliers.edit')) && (
+            <Button variant="danger" size="sm" icon={<Trash2 size={13} />} onClick={() => setDeleteTarget(r)}>
+              {lang === 'ar' ? 'حذف' : 'Delete'}
+            </Button>
           )}
         </div>
       ),
@@ -1176,7 +1181,11 @@ export const SuppliersModule: React.FC = () => {
         }}
         title={lang === 'ar' ? 'حذف المورد نهائياً' : 'Delete Supplier'}
         message={
-          lang === 'ar'
+          isOwnerOrSuperAdmin
+            ? lang === 'ar'
+              ? `هل أنت متأكد من حذف المورد "${deleteTarget?.nameAr ?? ''}" نهائياً؟ سيتم حذف جميع أوامر الشراء والفواتير والدفعات والمرتجعات المرتبطة به.`
+              : `Are you sure you want to permanently delete "${deleteTarget?.name ?? ''}"? All linked purchase orders, invoices, payments, and returns will also be permanently deleted.`
+            : lang === 'ar'
             ? `هل أنت متأكد من حذف المورد "${deleteTarget?.nameAr ?? ''}" نهائياً؟ (لا يمكن حذف مورد لديه فواتير أو دفعات مسجلة)`
             : `Are you sure you want to permanently delete "${deleteTarget?.name ?? ''}"?`
         }
