@@ -103,6 +103,15 @@ export class CreatePurchaseOrderDto {
   @IsEnum(FinancialChannel)
   paymentSource?: FinancialChannel;
 
+  @ApiPropertyOptional({
+    default: false,
+    description:
+      'When true, immediately approves, receives goods, posts supplier invoice, updates supplier balance / cash-bank treasury in one step',
+  })
+  @IsOptional()
+  @IsBoolean()
+  directPost?: boolean;
+
   @ApiProperty({ type: [PurchaseOrderItemDto] })
   @IsArray()
   @ArrayNotEmpty()

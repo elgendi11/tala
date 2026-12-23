@@ -284,8 +284,22 @@ export const PurchasesModule: React.FC = () => {
             supplierId,
             paymentType,
             ...(paymentType === 'CASH' ? { paymentSource: poPaymentSource } : {}),
+            directPost: true,
             items: [itemPayload],
           }),
+        });
+        pushNotification({
+          title: 'Purchase Recorded',
+          titleAr: 'تم تسجيل عملية الشراء مباشرة',
+          message:
+            paymentType === 'CASH'
+              ? `Purchase recorded and deducted from ${poPaymentSource === 'BANK' ? 'Bank' : 'Cash Treasury'}.`
+              : 'Purchase recorded and added to supplier balance.',
+          messageAr:
+            paymentType === 'CASH'
+              ? `تم تسجيل الشراء وخصم المبلغ مباشرة من ${poPaymentSource === 'BANK' ? 'الحساب البنكي' : 'الخزينة النقدية'}.`
+              : 'تم تسجيل الشراء وإضافته مباشرة إلى الرصيد المستحق للمورد.',
+          type: 'success',
         });
       }
       setCreateOpen(false);

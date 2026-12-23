@@ -1551,4 +1551,83 @@ describe('Phase E: Supplier & Procurement Acceptance Scenario', () => {
       .expect(201);
     expect(gr.body.receiptNumber).toMatch(/^GRN-/);
   });
+
+  it('22. Direct-post purchases (no stages): CREDIT adds immediately to supplier balance, CASH deducts immediately from Cash Treasury', async () => {
+    const balStart = await request(app.getHttpServer())
+      .get('/api/v1/financial-reports/cash-balances')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    const startCash = balStart.body.physicalCashBalance;
+
+    const sup = await request(app.getHttpServer())
+      .post('/api/v1/suppliers')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ name: 'Direct Post Supplier', nameAr: 'مورد تسجيل مباشر', openingBalance: 1000 })
+      .expect(201);
+
+    // 1. Direct CREDIT purchase (3,000 EGP) -> balance becomes 1,000 + 3,000 = 4,000 immediately
+    const creditPo = await request(app.getHttpServer())
+      .post('/api/v1/purchases')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        supplierId: sup.body.id,
+        paymentType: 'CREDIT',
+        directPost: true,
+        items: [{ customItemName: 'إكسسوار مباشر', orderedQty: 5, lineTotal: 3000 }],
+      })
+      .expect(201);
+    expect(creditPo.body.status).toBe('FULLY_RECEIVED');
+    expect(creditPo.body.invoice?.paymentStatus).toBe('UNPAID');
+
+    const supAfterCredit = await request(app.getHttpServer())
+      .get(`/api/v1/suppliers/${sup.body.id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(Number(supAfterCredit.body.balance)).toBe(4000);
+
+    // 2. Pay 1,500 EGP CASH -> balance drops 4,000 -> 2,500 and Cash Treasury drops by 1,500
+    await request(app.getHttpServer())
+      .post('/api/v1/supplier-payments')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        supplierId: sup.body.id,
+        amount: 1500,
+        method: 'CASH',
+        idempotencyKey: 'direct-post-cash-pay-1',
+      })
+      .expect(201);
+
+    const supAfterPay = await request(app.getHttpServer())
+      .get(`/api/v1/suppliers/${sup.body.id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(Number(supAfterPay.body.balance)).toBe(2500);
+
+    // 3. Direct CASH purchase (500 EGP from Cash Treasury) -> balance stays 2,500, Cash Treasury drops by another 500
+    const cashPo = await request(app.getHttpServer())
+      .post('/api/v1/purchases')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        supplierId: sup.body.id,
+        paymentType: 'CASH',
+        paymentSource: 'CASH',
+        directPost: true,
+        items: [{ customItemName: 'شراء نقدي مباشر', orderedQty: 2, lineTotal: 500 }],
+      })
+      .expect(201);
+    expect(cashPo.body.status).toBe('FULLY_RECEIVED');
+    expect(cashPo.body.invoice?.paymentStatus).toBe('PAID');
+
+    const supAfterCash = await request(app.getHttpServer())
+      .get(`/api/v1/suppliers/${sup.body.id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(Number(supAfterCash.body.balance)).toBe(2500);
+
+    const balEnd = await request(app.getHttpServer())
+      .get('/api/v1/financial-reports/cash-balances')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(balEnd.body.physicalCashBalance).toBe(startCash - 2000);
+  });
 });

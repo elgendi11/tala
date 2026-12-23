@@ -449,11 +449,44 @@ export const SuppliersModule: React.FC = () => {
       key: 'balance',
       header: t.suppliers.balance,
       align: 'end',
-      render: (r) => (
-        <span className="cell-nowrap tabular-nums" style={{ fontWeight: 600, color: 'var(--gold-primary)' }}>
-          {formatMoney(Number(r.balance))}
-        </span>
-      ),
+      render: (r) => {
+        const val = Number(r.balance);
+        return (
+          <div className="cell-nowrap" style={{ textAlign: 'end' }}>
+            <div
+              className="tabular-nums"
+              style={{
+                fontWeight: 700,
+                color:
+                  val > 0
+                    ? 'var(--gold-primary)'
+                    : val < 0
+                    ? 'var(--status-success)'
+                    : 'var(--text-secondary)',
+              }}
+            >
+              {formatMoney(Math.abs(val))}
+            </div>
+            {val !== 0 && (
+              <div
+                style={{
+                  fontSize: 10.5,
+                  color: val > 0 ? 'var(--gold-primary)' : 'var(--status-success)',
+                  opacity: 0.85,
+                }}
+              >
+                {val > 0
+                  ? lang === 'ar'
+                    ? 'مستحق للمورد'
+                    : 'Payable to supplier'
+                  : lang === 'ar'
+                  ? 'لك عند المورد (دفع بالزيادة)'
+                  : 'Credit (Overpaid)'}
+              </div>
+            )}
+          </div>
+        );
+      },
     },
     {
       key: 'status',
@@ -652,7 +685,9 @@ export const SuppliersModule: React.FC = () => {
                 {lang === 'ar' ? 'الرصيد الافتتاحي المالي' : 'Opening Financial Balance'}
               </span>
               <span className="elite-financial-block-hint">
-                {lang === 'ar' ? 'قيد افتتاحي لحساب المورد' : 'Initial ledger position'}
+                {lang === 'ar'
+                  ? 'أدخل المبلغ المستحق للمورد بقيمة موجبة (+) ويُخصم منه أي سداد تلقائياً'
+                  : 'Enter amount owed to supplier as a positive number (+)'}
               </span>
             </div>
             <div className="elite-form-grid-2">

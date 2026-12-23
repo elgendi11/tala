@@ -4,11 +4,22 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { FinancialChannel, PurchaseOrderStatus, PurchasePaymentType } from '@prisma/client';
+import {
+  CashMovementType,
+  FinancialChannel,
+  InventoryMovementType,
+  MovementDirection,
+  PaymentStatus,
+  PurchaseOrderStatus,
+  PurchasePaymentType,
+  ShiftStatus,
+} from '@prisma/client';
+import * as crypto from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { AuthenticatedUser } from '../auth/decorators/current-user.decorator';
 import { buildPhoneSearchTerms, toAsciiDigits } from '../customers/phone.util';
+import { calculateMovingWeightedAverageCost } from '../inventory/inventory.service';
 import {
   CreatePurchaseOrderDto,
   ListPurchasesQueryDto,
@@ -168,6 +179,255 @@ export class PurchasesService {
     const paymentType = dto.paymentType ?? PurchasePaymentType.CREDIT;
     const paymentSource =
       paymentType === PurchasePaymentType.CASH ? (dto.paymentSource ?? null) : null;
+
+    if (dto.directPost) {
+      const resolvedDirectSource =
+        paymentType === PurchasePaymentType.CASH
+          ? (paymentSource ?? FinancialChannel.CASH)
+          : null;
+      const now = new Date();
+      const result = await this.prisma.$transaction(async (tx: any) => {
+        const createdPo = await tx.purchaseOrder.create({
+          data: {
+            storeId: actor.storeId,
+            supplierId: dto.supplierId,
+            poNumber,
+            currency: 'EGP',
+            subtotal,
+            discountTotal,
+            additionalCharges,
+            totalCost,
+            eta: dto.eta ? new Date(dto.eta) : undefined,
+            notes: dto.notes?.trim(),
+            paymentType,
+            paymentSource: resolvedDirectSource,
+            status: PurchaseOrderStatus.FULLY_RECEIVED,
+            submittedAt: now,
+            approvedAt: now,
+            approvedById: actor.id,
+            items: {
+              create: itemsWithLanded.map((it) => ({
+                ...it,
+                receivedQty: it.orderedQty,
+              })),
+            },
+          },
+          include: { supplier: true, items: true },
+        });
+
+        // 1. Auto-post Goods Receipt & update inventory for catalog variants
+        const receiptNumber = `GRN-${now.getFullYear()}-${crypto.randomInt(100000, 999999)}`;
+        const receiptItemsToCreate: any[] = [];
+        for (const poItem of createdPo.items ?? []) {
+          const landedUnitCost =
+            Number(poItem.landedUnitCost) > 0
+              ? Number(poItem.landedUnitCost)
+              : Number(poItem.unitCost);
+
+          receiptItemsToCreate.push({
+            purchaseOrderItemId: poItem.id,
+            variantId: poItem.variantId ?? null,
+            receivedQty: poItem.orderedQty,
+            acceptedQty: poItem.orderedQty,
+            damagedQty: 0,
+            rejectedQty: 0,
+            unitCost: Number(poItem.unitCost),
+            landedUnitCost,
+          });
+
+          if (poItem.variantId && poItem.orderedQty > 0 && tx.inventoryBalance) {
+            if (typeof tx.$queryRaw === 'function') {
+              await tx.$queryRaw`
+                SELECT "id" FROM "inventory_balances"
+                WHERE "storeId" = ${actor.storeId}::uuid AND "variantId" = ${poItem.variantId}::uuid
+                FOR UPDATE
+              `;
+            }
+
+            let balance = await tx.inventoryBalance.findUnique({
+              where: {
+                storeId_variantId: { storeId: actor.storeId, variantId: poItem.variantId },
+              },
+            });
+
+            if (!balance) {
+              balance = await tx.inventoryBalance.create({
+                data: {
+                  storeId: actor.storeId,
+                  variantId: poItem.variantId,
+                  quantity: 0,
+                  averageCost: landedUnitCost,
+                },
+              });
+            }
+
+            const prevQty = balance.quantity;
+            const nextQty = prevQty + poItem.orderedQty;
+            const nextAvgCost = calculateMovingWeightedAverageCost(
+              prevQty,
+              Number(balance.averageCost),
+              poItem.orderedQty,
+              landedUnitCost
+            );
+
+            await tx.inventoryBalance.update({
+              where: { id: balance.id },
+              data: { quantity: nextQty, averageCost: nextAvgCost },
+            });
+
+            if (tx.inventoryMovement?.create) {
+              await tx.inventoryMovement.create({
+                data: {
+                  storeId: actor.storeId,
+                  variantId: poItem.variantId,
+                  responsibleUserId: actor.id,
+                  type: InventoryMovementType.PURCHASE_RECEIPT,
+                  quantityDelta: poItem.orderedQty,
+                  unitCost: landedUnitCost,
+                  previousBalance: prevQty,
+                  newBalance: nextQty,
+                  balanceAfter: nextQty,
+                  referenceType: 'GOODS_RECEIPT',
+                  notes: `${receiptNumber} (${poNumber})`,
+                },
+              });
+            }
+          }
+        }
+
+        const goodsReceipt = tx.goodsReceipt?.create
+          ? await tx.goodsReceipt.create({
+              data: {
+                storeId: actor.storeId,
+                purchaseOrderId: createdPo.id,
+                receivedById: actor.id,
+                receiptNumber,
+                freightCost: 0,
+                additionalCost: 0,
+                receivedAt: now,
+                items: { create: receiptItemsToCreate },
+              },
+              include: { items: true },
+            })
+          : null;
+
+        // 2. Auto-post Purchase Invoice
+        const invoiceNumber = `SINV-${poNumber.replace(/^PO-/, '')}`;
+        const isCashPurchase = paymentType === PurchasePaymentType.CASH;
+        const invoice = await tx.purchaseInvoice.create({
+          data: {
+            storeId: actor.storeId,
+            supplierId: dto.supplierId,
+            purchaseOrderId: createdPo.id,
+            goodsReceiptId: goodsReceipt?.id ?? null,
+            invoiceNumber,
+            invoiceDate: now,
+            subtotal,
+            discountTotal,
+            taxTotal: 0,
+            totalAmount: totalCost,
+            paidAmount: isCashPurchase ? totalCost : 0,
+            paymentStatus: isCashPurchase ? PaymentStatus.PAID : PaymentStatus.UNPAID,
+          },
+        });
+
+        let payment: any = null;
+        if (isCashPurchase && totalCost > 0) {
+          const isPhysicalCash = resolvedDirectSource === FinancialChannel.CASH;
+          const paymentMethod = isPhysicalCash ? 'CASH' : 'BANK_TRANSFER';
+          let activeShiftId: string | null = null;
+          if (isPhysicalCash && tx.cashShift?.findFirst) {
+            const shift = await tx.cashShift.findFirst({
+              where: { storeId: actor.storeId, status: ShiftStatus.OPEN },
+              orderBy: { openedAt: 'desc' },
+            });
+            activeShiftId = shift?.id ?? null;
+          }
+
+          payment = await tx.supplierPayment.create({
+            data: {
+              storeId: actor.storeId,
+              supplierId: dto.supplierId,
+              purchaseInvoiceId: invoice.id,
+              amount: totalCost,
+              method: paymentMethod,
+              reference: invoiceNumber,
+              idempotencyKey: `po-direct-cash-${createdPo.id}`,
+              notes: `Direct cash purchase (${poNumber})`,
+              paidAt: now,
+            },
+          });
+
+          let cashMoveId: string | null = null;
+          if (isPhysicalCash && activeShiftId && tx.cashMovement?.create) {
+            const cm = await tx.cashMovement.create({
+              data: {
+                cashShiftId: activeShiftId,
+                performedById: actor.id,
+                type: CashMovementType.CASH_OUT,
+                amount: totalCost,
+                reason: `Supplier payment (${supplier.name}) - ${invoiceNumber}`,
+                referenceId: payment.id,
+              },
+            });
+            cashMoveId = cm?.id ?? null;
+          }
+
+          if (tx.financialMovement?.create) {
+            await tx.financialMovement.create({
+              data: {
+                storeId: actor.storeId,
+                channel: isPhysicalCash ? FinancialChannel.CASH : FinancialChannel.BANK,
+                direction: MovementDirection.OUT,
+                amount: totalCost,
+                sourceType: 'SUPPLIER_PAYMENT',
+                sourceId: payment.id,
+                referenceKey: `SUPPLIER_PAY:${payment.id}`,
+                cashMovementId: cashMoveId,
+                performedById: actor.id,
+                occurredAt: now,
+                notes: `Direct cash purchase (${supplier.name}) - ${poNumber}`,
+              },
+            });
+          }
+        } else if (!isCashPurchase && totalCost > 0) {
+          // CREDIT purchase: immediately increase supplier payable balance
+          await tx.supplier.update({
+            where: { id: dto.supplierId },
+            data: { balance: roundMoney(Number(supplier.balance) + totalCost) },
+          });
+        }
+
+        return { createdPo, goodsReceipt, invoice, payment };
+      });
+
+      await this.auditService.log({
+        storeId: actor.storeId,
+        userId: actor.id,
+        action: 'PO_CREATED',
+        entityType: 'PurchaseOrder',
+        entityId: result.createdPo.id,
+        afterData: {
+          poNumber: result.createdPo.poNumber,
+          totalCost,
+          status: result.createdPo.status,
+          paymentType,
+          paymentSource: resolvedDirectSource,
+          directPost: true,
+          invoiceId: result.invoice?.id,
+          paymentId: result.payment?.id ?? null,
+        },
+        ipAddress,
+      });
+
+      return {
+        ...result.createdPo,
+        paymentType: result.createdPo.paymentType ?? paymentType,
+        paymentSource: result.createdPo.paymentSource ?? resolvedDirectSource,
+        invoice: result.invoice,
+        payment: result.payment,
+      };
+    }
 
     const created = await this.prisma.purchaseOrder.create({
       data: {
