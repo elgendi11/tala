@@ -4,6 +4,7 @@ import { Type } from 'class-transformer';
 import {
   ArrayNotEmpty,
   IsArray,
+  IsBoolean,
   IsEnum,
   IsInt,
   IsNotEmpty,
@@ -178,6 +179,41 @@ export class AdjustStockDto {
   @IsOptional()
   @IsString()
   bucket?: 'AVAILABLE' | 'DAMAGED' | 'QUARANTINED' = 'AVAILABLE';
+
+  @ApiPropertyOptional({
+    default: false,
+    description: 'Reset averageCost to 0 when available quantity reaches 0',
+  })
+  @IsOptional()
+  @IsBoolean()
+  resetAverageCost?: boolean = false;
+}
+
+export class ClearStockDto {
+  @ApiProperty()
+  @IsUUID()
+  variantId!: string;
+
+  @ApiPropertyOptional({ example: 'Removed accidental stock entry' })
+  @IsOptional()
+  @IsString()
+  reason?: string;
+
+  @ApiPropertyOptional({
+    default: true,
+    description: 'Also zero out damagedQty and quarantinedQty',
+  })
+  @IsOptional()
+  @IsBoolean()
+  includeDamagedAndQuarantined?: boolean = true;
+
+  @ApiPropertyOptional({
+    default: true,
+    description: 'Reset averageCost to 0 when clearing accidental stock',
+  })
+  @IsOptional()
+  @IsBoolean()
+  resetAverageCost?: boolean = true;
 }
 
 export class StockCountLineDto {

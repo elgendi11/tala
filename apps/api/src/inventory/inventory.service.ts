@@ -1,11 +1,13 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { InventoryMovementType, ReturnDisposition } from '@prisma/client';
 import { Decimal, dCost } from '../common/decimal.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
+import { RealtimeEventsService } from '../realtime/realtime-events.service';
 import { AuthenticatedUser } from '../auth/decorators/current-user.decorator';
 import {
   AdjustStockDto,
+  ClearStockDto,
   CreateStockCountDto,
   IssueStockDto,
   ListInventoryQueryDto,
@@ -43,7 +45,8 @@ export function calculateMovingWeightedAverageCost(
 export class InventoryService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly auditService: AuditService
+    private readonly auditService: AuditService,
+    @Optional() private readonly realtimeEvents?: RealtimeEventsService
   ) {}
 
   private async lockBalanceRow(tx: any, storeId: string, variantId: string) {
@@ -485,6 +488,8 @@ export class InventoryService {
             dto.quantityDelta,
             dto.unitCost
           );
+        } else if (newBalance === 0 && dto.resetAverageCost) {
+          newAvgCost = 0;
         }
       } else if (bucket === 'DAMAGED') {
         newDamaged = balance.damagedQty + dto.quantityDelta;
@@ -560,6 +565,134 @@ export class InventoryService {
         newBalance: result.balance.quantity,
       },
       ipAddress,
+    });
+
+    this.realtimeEvents?.emit({
+      storeId: actor.storeId,
+      type: 'INVENTORY_UPDATED',
+      title: 'Inventory Adjusted',
+      titleAr: 'تم تعديل المخزون',
+      message: `Inventory adjusted (${dto.quantityDelta > 0 ? '+' : ''}${dto.quantityDelta}) • New balance: ${result.balance.quantity}`,
+      messageAr: `تم تعديل المخزون (${dto.quantityDelta > 0 ? '+' : ''}${dto.quantityDelta}) • الرصيد الجديد: ${result.balance.quantity}`,
+      entityId: result.balance.id,
+    });
+
+    return result;
+  }
+
+  async clearStock(actor: AuthenticatedUser, dto: ClearStockDto, ipAddress?: string) {
+    const reasonText = dto.reason?.trim() || 'Removed accidental stock entry';
+    const includeOtherBuckets = dto.includeDamagedAndQuarantined !== false;
+    const resetAvgCost = dto.resetAverageCost !== false;
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      await this.lockBalanceRow(tx, actor.storeId, dto.variantId);
+
+      const balance = await tx.inventoryBalance.findUnique({
+        where: { storeId_variantId: { storeId: actor.storeId, variantId: dto.variantId } },
+      });
+      if (!balance) {
+        throw new NotFoundException('Inventory balance not found');
+      }
+
+      const prevAvailable = balance.quantity;
+      const prevDamaged = balance.damagedQty;
+      const prevQuarantined = balance.quarantinedQty;
+      const prevAvgCost = Number(balance.averageCost);
+
+      const willChangeAvailable = prevAvailable !== 0;
+      const willChangeOther = includeOtherBuckets && (prevDamaged !== 0 || prevQuarantined !== 0);
+      const willResetCost = resetAvgCost && prevAvgCost !== 0;
+
+      if (!willChangeAvailable && !willChangeOther && !willResetCost) {
+        throw new BadRequestException('Inventory balance is already zero');
+      }
+
+      const nextDamaged = includeOtherBuckets ? 0 : prevDamaged;
+      const nextQuarantined = includeOtherBuckets ? 0 : prevQuarantined;
+      const nextAvgCost = resetAvgCost ? 0 : prevAvgCost;
+      const quantityDelta = -prevAvailable;
+
+      const adjustment = await tx.stockAdjustment.create({
+        data: {
+          storeId: actor.storeId,
+          reason: reasonText,
+          items: {
+            create: [
+              {
+                variantId: dto.variantId,
+                quantityDelta,
+                unitCost: roundCost(prevAvgCost),
+              },
+            ],
+          },
+        },
+      });
+
+      const updatedBalance = await tx.inventoryBalance.update({
+        where: { id: balance.id },
+        data: {
+          quantity: 0,
+          damagedQty: nextDamaged,
+          quarantinedQty: nextQuarantined,
+          averageCost: nextAvgCost,
+        },
+      });
+
+      const movement = await tx.inventoryMovement.create({
+        data: {
+          storeId: actor.storeId,
+          variantId: dto.variantId,
+          responsibleUserId: actor.id,
+          type: InventoryMovementType.ADJUSTMENT_OUT,
+          quantityDelta,
+          unitCost: roundCost(prevAvgCost),
+          previousBalance: prevAvailable,
+          newBalance: 0,
+          balanceAfter: 0,
+          referenceType: 'ACCIDENTAL_STOCK_REMOVAL',
+          referenceId: adjustment.id,
+          notes: `[CLEAR_STOCK] ${reasonText}`,
+        },
+      });
+
+      return {
+        adjustment,
+        balance: updatedBalance,
+        movement,
+        cleared: {
+          available: prevAvailable,
+          damaged: includeOtherBuckets ? prevDamaged : 0,
+          quarantined: includeOtherBuckets ? prevQuarantined : 0,
+          previousAverageCost: prevAvgCost,
+        },
+      };
+    });
+
+    await this.auditService.log({
+      storeId: actor.storeId,
+      userId: actor.id,
+      action: 'INVENTORY_ACCIDENTAL_STOCK_CLEARED',
+      entityType: 'InventoryBalance',
+      entityId: result.balance.id,
+      afterData: {
+        variantId: dto.variantId,
+        reason: reasonText,
+        cleared: result.cleared,
+        newBalance: result.balance.quantity,
+        newAverageCost: Number(result.balance.averageCost),
+      },
+      ipAddress,
+    });
+
+    this.realtimeEvents?.emit({
+      storeId: actor.storeId,
+      type: 'INVENTORY_UPDATED',
+      title: 'Accidental Stock Cleared',
+      titleAr: 'تمت إزالة رصيد المخزون',
+      message: `Cleared ${result.cleared.available} units to 0`,
+      messageAr: `تم تصفير ${result.cleared.available} قطعة من المخزون`,
+      entityId: result.balance.id,
     });
 
     return result;

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Boxes, Vault, AlertTriangle, SlidersHorizontal, PackagePlus, RefreshCw } from 'lucide-react';
+import { Boxes, Vault, AlertTriangle, SlidersHorizontal, PackagePlus, RefreshCw, Trash2 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { useRealtimeSync } from '../hooks/useRealtimeSync';
@@ -60,6 +60,15 @@ const INVENTORY_SYNC_EVENTS = [
   'GOODS_RECEIVED',
 ] as const;
 
+function normalizeNumericInput(raw: string): string {
+  return raw
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/٫/g, '.')
+    .replace(/٬/g, '')
+    .trim();
+}
+
 function resolveInventorySellingPrice(row: ApiInventoryRow): number {
   const raw =
     row.sellingPrice ??
@@ -83,10 +92,19 @@ export const InventoryModule: React.FC = () => {
   const [filter, setFilter] = useState('all');
 
   const [editing, setEditing] = useState<ApiInventoryRow | null>(null);
-  const [deltaInput, setDeltaInput] = useState('0');
+  const [adjustMode, setAdjustMode] = useState<'SUBTRACT' | 'ADD' | 'SET'>('SUBTRACT');
+  const [deltaInput, setDeltaInput] = useState('');
   const [reason, setReason] = useState('');
   const [bucket, setBucket] = useState<'AVAILABLE' | 'DAMAGED' | 'QUARANTINED'>('AVAILABLE');
+  const [resetAvgCostOnZero, setResetAvgCostOnZero] = useState(false);
+  const [adjustSaving, setAdjustSaving] = useState(false);
   const [adjustErr, setAdjustErr] = useState<string | null>(null);
+
+  const [clearingTarget, setClearingTarget] = useState<ApiInventoryRow | null>(null);
+  const [clearReason, setClearReason] = useState('');
+  const [clearResetCost, setClearResetCost] = useState(true);
+  const [clearSaving, setClearSaving] = useState(false);
+  const [clearErr, setClearErr] = useState<string | null>(null);
 
   const [openingTarget, setOpeningTarget] = useState<ApiInventoryRow | null>(null);
   const [openingQty, setOpeningQty] = useState('1');
@@ -171,33 +189,125 @@ export const InventoryModule: React.FC = () => {
     }
   };
 
+  const getBucketCurrentQty = (row: ApiInventoryRow, b: 'AVAILABLE' | 'DAMAGED' | 'QUARANTINED') => {
+    if (b === 'DAMAGED') return row.damagedQty;
+    if (b === 'QUARANTINED') return row.quarantinedQty;
+    return row.quantity;
+  };
+
+  const computeAdjustPreview = () => {
+    if (!editing) return { currentQty: 0, delta: 0, nextQty: 0, valid: false };
+    const currentQty = getBucketCurrentQty(editing, bucket);
+    const normalized = normalizeNumericInput(deltaInput);
+    if (!normalized) return { currentQty, delta: 0, nextQty: currentQty, valid: false };
+    const parsed = Number(normalized);
+    if (!Number.isFinite(parsed) || !Number.isInteger(parsed)) {
+      return { currentQty, delta: 0, nextQty: currentQty, valid: false };
+    }
+    let delta = 0;
+    if (adjustMode === 'SUBTRACT') {
+      delta = -Math.abs(parsed);
+    } else if (adjustMode === 'ADD') {
+      delta = Math.abs(parsed);
+    } else {
+      delta = parsed - currentQty;
+    }
+    const nextQty = currentQty + delta;
+    return { currentQty, delta, nextQty, valid: delta !== 0 && nextQty >= 0 };
+  };
+
   const handleAdjustSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editing) return;
+    if (!editing || adjustSaving) return;
     setAdjustErr(null);
+
+    const preview = computeAdjustPreview();
+    if (preview.delta === 0) {
+      setAdjustErr(
+        lang === 'ar'
+          ? 'يرجى إدخال كمية صحيحة مختلفة عن الصفر لتعديل المخزون'
+          : 'Please enter a valid non-zero quantity to adjust stock'
+      );
+      return;
+    }
+    if (preview.nextQty < 0) {
+      setAdjustErr(
+        lang === 'ar'
+          ? `لا يمكن أن يصبح الرصيد سالباً (المتوفر الحالي: ${preview.currentQty})`
+          : `Resulting stock cannot be negative (current available: ${preview.currentQty})`
+      );
+      return;
+    }
+
+    const finalReason =
+      reason.trim() ||
+      (lang === 'ar' ? 'تعديل مخزون يدوي' : 'Manual stock adjustment');
+
+    setAdjustSaving(true);
     try {
       await apiRequest('/v1/inventory/adjust', {
         method: 'POST',
         body: JSON.stringify({
           variantId: editing.variantId,
-          quantityDelta: Number(deltaInput),
-          reason,
+          quantityDelta: preview.delta,
+          reason: finalReason,
           bucket,
+          resetAverageCost: bucket === 'AVAILABLE' && preview.nextQty === 0 && resetAvgCostOnZero,
         }),
       });
+      const updatedSku = editing.variant.sku;
       setEditing(null);
-      setDeltaInput('0');
+      setDeltaInput('');
       setReason('');
+      setResetAvgCostOnZero(false);
       pushNotification({
         title: 'Inventory Adjusted',
         titleAr: 'تم تعديل المخزون',
-        message: `${editing.variant.sku} updated`,
-        messageAr: `تم تحديث رصيد ${editing.variant.sku}`,
+        message: `${updatedSku} updated to ${preview.nextQty}`,
+        messageAr: `تم تحديث رصيد ${updatedSku} إلى ${preview.nextQty}`,
         type: 'success',
       });
       await loadInventory();
     } catch (err) {
       setAdjustErr(err instanceof ApiError ? err.message : 'Adjustment failed');
+    } finally {
+      setAdjustSaving(false);
+    }
+  };
+
+  const handleClearStockSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!clearingTarget || clearSaving) return;
+    setClearErr(null);
+    setClearSaving(true);
+    try {
+      await apiRequest('/v1/inventory/clear-stock', {
+        method: 'POST',
+        body: JSON.stringify({
+          variantId: clearingTarget.variantId,
+          reason:
+            clearReason.trim() ||
+            (lang === 'ar' ? 'إزالة كمية مضافة بالخطأ' : 'Removed accidental stock entry'),
+          includeDamagedAndQuarantined: true,
+          resetAverageCost: clearResetCost,
+        }),
+      });
+      const clearedSku = clearingTarget.variant.sku;
+      setClearingTarget(null);
+      setClearReason('');
+      setClearResetCost(true);
+      pushNotification({
+        title: 'Stock Cleared',
+        titleAr: 'تمت إزالة الرصيد من المخزون',
+        message: `${clearedSku} cleared to 0 without affecting cash or sales`,
+        messageAr: `تم تصفير رصيد ${clearedSku} من المخزون دون التأثير على الصندوق أو المبيعات`,
+        type: 'success',
+      });
+      await loadInventory();
+    } catch (err) {
+      setClearErr(err instanceof ApiError ? err.message : 'Failed to clear stock');
+    } finally {
+      setClearSaving(false);
     }
   };
 
@@ -312,13 +422,31 @@ export const InventoryModule: React.FC = () => {
               icon={<SlidersHorizontal size={13} />}
               onClick={() => {
                 setEditing(r);
-                setDeltaInput('0');
+                setBucket('AVAILABLE');
+                setAdjustMode(r.quantity > 0 ? 'SUBTRACT' : 'ADD');
+                setDeltaInput(r.quantity > 0 ? String(r.quantity) : '1');
                 setReason('');
+                setResetAvgCostOnZero(false);
                 setAdjustErr(null);
               }}
             >
               {t.inventory.adjustStock}
             </Button>
+            {(r.quantity > 0 || r.damagedQty > 0 || r.quarantinedQty > 0) && (
+              <Button
+                variant="danger"
+                size="sm"
+                icon={<Trash2 size={13} />}
+                onClick={() => {
+                  setClearingTarget(r);
+                  setClearReason(lang === 'ar' ? 'إزالة كمية مضافة بالخطأ' : 'Removed accidental stock entry');
+                  setClearResetCost(true);
+                  setClearErr(null);
+                }}
+              >
+                {lang === 'ar' ? 'إزالة من المخزون' : 'Clear Stock'}
+              </Button>
+            )}
           </div>
         ) : null,
     },
@@ -411,30 +539,89 @@ export const InventoryModule: React.FC = () => {
         }}
       />
 
-      <Modal open={!!editing} onClose={() => setEditing(null)} title={t.inventory.adjustStock} maxWidth={420}>
+      <Modal open={!!editing} onClose={() => setEditing(null)} title={t.inventory.adjustStock} maxWidth={450}>
         <form onSubmit={handleAdjustSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           {adjustErr && <div className="field-error">{adjustErr}</div>}
           <div style={{ fontSize: 13.5, fontWeight: 600 }}>
             {editing ? `${editing.variant.sku} — ${lang === 'ar' ? editing.variant.product.nameAr : editing.variant.product.name}` : ''}
           </div>
-          <Select
-            label={lang === 'ar' ? 'نوع الرصيد' : 'Inventory Bucket'}
-            value={bucket}
-            onChange={(e) => setBucket(e.target.value as 'AVAILABLE' | 'DAMAGED' | 'QUARANTINED')}
-            options={[
-              { value: 'AVAILABLE', label: lang === 'ar' ? 'متاح / صالح للبيع' : 'Available / Resellable' },
-              { value: 'DAMAGED', label: lang === 'ar' ? 'تالف' : 'Damaged' },
-              { value: 'QUARANTINED', label: lang === 'ar' ? 'محجوز للفحص' : 'Quarantined' },
-            ]}
-          />
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <Select
+              label={lang === 'ar' ? 'نوع الرصيد' : 'Inventory Bucket'}
+              value={bucket}
+              onChange={(e) => setBucket(e.target.value as 'AVAILABLE' | 'DAMAGED' | 'QUARANTINED')}
+              options={[
+                { value: 'AVAILABLE', label: lang === 'ar' ? 'متاح / صالح للبيع' : 'Available / Resellable' },
+                { value: 'DAMAGED', label: lang === 'ar' ? 'تالف' : 'Damaged' },
+                { value: 'QUARANTINED', label: lang === 'ar' ? 'محجوز للفحص' : 'Quarantined' },
+              ]}
+            />
+            <Select
+              label={lang === 'ar' ? 'نوع العملية' : 'Operation'}
+              value={adjustMode}
+              onChange={(e) => setAdjustMode(e.target.value as 'SUBTRACT' | 'ADD' | 'SET')}
+              options={[
+                { value: 'SUBTRACT', label: lang === 'ar' ? 'خصم / تقليل (-)' : 'Subtract (-)' },
+                { value: 'ADD', label: lang === 'ar' ? 'إضافة (+)' : 'Add (+)' },
+                { value: 'SET', label: lang === 'ar' ? 'تحديد الرصيد الجديد (=)' : 'Set Exact Qty (=)' },
+              ]}
+            />
+          </div>
           <Input
-            label={lang === 'ar' ? 'مقدار التعديل (+/-)' : 'Quantity Delta (+/-)'}
-            type="number"
+            label={
+              adjustMode === 'SET'
+                ? lang === 'ar'
+                  ? 'الرصيد الجديد المطلوب'
+                  : 'Target New Quantity'
+                : adjustMode === 'SUBTRACT'
+                  ? lang === 'ar'
+                    ? 'الكمية المراد خصمها'
+                    : 'Quantity to Subtract'
+                  : lang === 'ar'
+                    ? 'الكمية المراد إضافتها'
+                    : 'Quantity to Add'
+            }
+            type="text"
+            inputMode="numeric"
             value={deltaInput}
             onChange={(e) => setDeltaInput(e.target.value)}
           />
+          {editing && (() => {
+            const p = computeAdjustPreview();
+            return (
+              <div
+                style={{
+                  padding: '9px 12px',
+                  borderRadius: 10,
+                  background: p.nextQty < 0 ? 'rgba(220, 38, 38, 0.08)' : 'var(--bg-subtle, rgba(148, 163, 184, 0.1))',
+                  border: `1px solid ${p.nextQty < 0 ? 'rgba(220, 38, 38, 0.3)' : 'var(--border-subtle)'}`,
+                  fontSize: 12.5,
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                }}
+              >
+                <span>{lang === 'ar' ? 'المتوفر الحالي' : 'Current'}: <strong className="tabular-nums">{p.currentQty}</strong></span>
+                <span>{lang === 'ar' ? 'بعد التعديل' : 'After'}: <strong className="tabular-nums" style={{ color: p.nextQty < 0 ? 'var(--status-danger)' : 'var(--gold-primary)' }}>{p.nextQty}</strong></span>
+              </div>
+            );
+          })()}
+          {editing && bucket === 'AVAILABLE' && computeAdjustPreview().nextQty === 0 && (
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={resetAvgCostOnZero}
+                onChange={(e) => setResetAvgCostOnZero(e.target.checked)}
+              />
+              <span>
+                {lang === 'ar'
+                  ? 'تصفير متوسط التكلفة أيضاً عند وصول الرصيد إلى 0'
+                  : 'Also reset average cost to 0 when balance reaches 0'}
+              </span>
+            </label>
+          )}
           <Input
             label={lang === 'ar' ? 'السبب' : 'Adjustment Reason'}
+            placeholder={lang === 'ar' ? 'تعديل مخزون يدوي' : 'Manual stock adjustment'}
             value={reason}
             onChange={(e) => setReason(e.target.value)}
           />
@@ -442,10 +629,72 @@ export const InventoryModule: React.FC = () => {
             <Button type="button" variant="glass" onClick={() => setEditing(null)}>
               {t.common.cancel}
             </Button>
-            <Button type="submit" variant="primary">
-              {t.common.save}
+            <Button type="submit" variant="primary" disabled={adjustSaving}>
+              {adjustSaving ? (lang === 'ar' ? 'جاري الحفظ...' : 'Saving...') : t.common.save}
             </Button>
           </div>
+        </form>
+      </Modal>
+      <Modal
+        open={!!clearingTarget}
+        onClose={() => setClearingTarget(null)}
+        title={lang === 'ar' ? 'إزالة كمية مضافة بالخطأ من المخزون' : 'Clear Accidental Stock'}
+        maxWidth={450}
+      >
+        <form onSubmit={handleClearStockSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {clearErr && <div className="field-error">{clearErr}</div>}
+          {clearingTarget && (
+            <>
+              <div style={{ fontSize: 13.5, fontWeight: 600 }}>
+                {clearingTarget.variant.sku} — {lang === 'ar' ? clearingTarget.variant.product.nameAr : clearingTarget.variant.product.name}
+              </div>
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 10,
+                  background: 'rgba(220, 38, 38, 0.08)',
+                  border: '1px solid rgba(220, 38, 38, 0.25)',
+                  fontSize: 12.5,
+                  lineHeight: 1.6,
+                }}
+              >
+                {lang === 'ar'
+                  ? `سيتم تصفير رصيد هذا الصنف بالكامل (${clearingTarget.quantity} قطعة بقيمة ${formatMoney(clearingTarget.valuation)}) وتسجيل حركة تسوية مخزنية بدون أي تأثير على الصندوق أو المبيعات أو حسابات الموردين.`
+                  : `This will clear the stock balance (${clearingTarget.quantity} units, valuation ${formatMoney(clearingTarget.valuation)}) to 0 with an audited movement, without affecting cashbox, sales, or supplier balances.`}
+              </div>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={clearResetCost}
+                  onChange={(e) => setClearResetCost(e.target.checked)}
+                />
+                <span>
+                  {lang === 'ar'
+                    ? `تصفير متوسط التكلفة (${formatMoney(clearingTarget.averageCost)} ← 0)`
+                    : `Reset average cost (${formatMoney(clearingTarget.averageCost)} → 0)`}
+                </span>
+              </label>
+              <Input
+                label={lang === 'ar' ? 'السبب' : 'Reason'}
+                value={clearReason}
+                onChange={(e) => setClearReason(e.target.value)}
+              />
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+                <Button type="button" variant="glass" onClick={() => setClearingTarget(null)}>
+                  {t.common.cancel}
+                </Button>
+                <Button type="submit" variant="danger" disabled={clearSaving}>
+                  {clearSaving
+                    ? lang === 'ar'
+                      ? 'جاري الإزالة...'
+                      : 'Clearing...'
+                    : lang === 'ar'
+                      ? 'تأكيد الإزالة من المخزون'
+                      : 'Confirm Clear Stock'}
+                </Button>
+              </div>
+            </>
+          )}
         </form>
       </Modal>
       <Modal

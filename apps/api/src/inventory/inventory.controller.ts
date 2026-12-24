@@ -4,6 +4,7 @@ import { Request } from 'express';
 import { InventoryService } from './inventory.service';
 import {
   AdjustStockDto,
+  ClearStockDto,
   CreateStockCountDto,
   IssueStockDto,
   ListInventoryQueryDto,
@@ -83,6 +84,20 @@ export class InventoryController {
     @Req() req: Request
   ) {
     return this.inventoryService.adjustStock(actor, dto, req.ip);
+  }
+
+  @Post('clear-stock')
+  @RequirePermissions('inventory:edit')
+  @ApiOperation({
+    summary:
+      'Zero out accidental stock balance with immutable movement record without affecting cash, sales, or suppliers',
+  })
+  clearStock(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Body() dto: ClearStockDto,
+    @Req() req: Request
+  ) {
+    return this.inventoryService.clearStock(actor, dto, req.ip);
   }
 
   @Post('stock-counts')
