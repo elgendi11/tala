@@ -85,7 +85,12 @@ export class FinancialReportsService {
         include: { movements: true },
       }),
       this.prisma.payment.findMany({
-        where: { salesInvoice: { storeId: actor.storeId } },
+        where: {
+          salesInvoice: {
+            storeId: actor.storeId,
+            status: { not: InvoiceStatus.CANCELLED },
+          },
+        },
         include: { paymentMethod: true },
       }),
       this.prisma.supplierPayment.findMany({

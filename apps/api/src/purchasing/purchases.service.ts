@@ -391,10 +391,13 @@ export class PurchasesService {
             });
           }
         } else if (!isCashPurchase && totalCost > 0) {
-          // CREDIT purchase: immediately increase supplier payable balance
+          // CREDIT purchase: immediately increase supplier payable balance using fresh in-tx read
+          const freshSupplier = tx.supplier?.findUnique
+            ? await tx.supplier.findUnique({ where: { id: dto.supplierId } })
+            : supplier;
           await tx.supplier.update({
             where: { id: dto.supplierId },
-            data: { balance: roundMoney(Number(supplier.balance) + totalCost) },
+            data: { balance: roundMoney(Number((freshSupplier ?? supplier).balance) + totalCost) },
           });
         }
 
@@ -787,6 +790,96 @@ export class PurchasesService {
           await tx.supplierPayment.deleteMany({
             where: { id: { in: paymentIds } },
           });
+        }
+      }
+
+      // Reverse inventory balances for any goods receipts (net of already-deleted returns) before removing receipts
+      if (tx.goodsReceipt?.findMany && tx.inventoryBalance?.findUnique && tx.inventoryBalance?.update) {
+        const receiptsWithItems: Array<{
+          items?: Array<{
+            variantId: string | null;
+            acceptedQty: number;
+            damagedQty: number;
+            landedUnitCost: any;
+          }>;
+        }> = await tx.goodsReceipt.findMany({
+          where: { purchaseOrderId: id },
+          include: { items: true },
+        });
+
+        const returnedByVariant = new Map<string, { resalable: number; damaged: number }>();
+        if (returnIds.length > 0 && tx.purchaseReturn?.findMany) {
+          const returnsWithItems: Array<{
+            items?: Array<{ variantId: string; quantity: number; condition: string }>;
+          }> = await tx.purchaseReturn.findMany({
+            where: { id: { in: returnIds } },
+            include: { items: true },
+          });
+          for (const ret of returnsWithItems) {
+            for (const ri of ret.items ?? []) {
+              const cur = returnedByVariant.get(ri.variantId) ?? { resalable: 0, damaged: 0 };
+              if (ri.condition === 'DAMAGED') cur.damaged += ri.quantity;
+              else cur.resalable += ri.quantity;
+              returnedByVariant.set(ri.variantId, cur);
+            }
+          }
+        }
+
+        const netReceivedByVariant = new Map<
+          string,
+          { accepted: number; damaged: number; unitCost: number }
+        >();
+        for (const rec of receiptsWithItems) {
+          for (const item of rec.items ?? []) {
+            if (!item.variantId) continue;
+            const cur = netReceivedByVariant.get(item.variantId) ?? {
+              accepted: 0,
+              damaged: 0,
+              unitCost: Number(item.landedUnitCost ?? 0),
+            };
+            cur.accepted += item.acceptedQty ?? 0;
+            cur.damaged += item.damagedQty ?? 0;
+            netReceivedByVariant.set(item.variantId, cur);
+          }
+        }
+
+        for (const [variantId, recQty] of netReceivedByVariant.entries()) {
+          const retQty = returnedByVariant.get(variantId) ?? { resalable: 0, damaged: 0 };
+          const netAcceptedToReverse = Math.max(0, recQty.accepted - retQty.resalable);
+          const netDamagedToReverse = Math.max(0, recQty.damaged - retQty.damaged);
+          if (netAcceptedToReverse === 0 && netDamagedToReverse === 0) continue;
+
+          const bal = await tx.inventoryBalance.findUnique({
+            where: { storeId_variantId: { storeId: actor.storeId, variantId } },
+          });
+          if (!bal) continue;
+
+          const prevQty = bal.quantity;
+          const nextQty = Math.max(0, prevQty - netAcceptedToReverse);
+          const nextDamaged = Math.max(0, (bal.damagedQty ?? 0) - netDamagedToReverse);
+
+          await tx.inventoryBalance.update({
+            where: { id: bal.id },
+            data: { quantity: nextQty, damagedQty: nextDamaged },
+          });
+
+          if (netAcceptedToReverse > 0 && tx.inventoryMovement?.create) {
+            await tx.inventoryMovement.create({
+              data: {
+                storeId: actor.storeId,
+                variantId,
+                responsibleUserId: actor.id,
+                type: InventoryMovementType.ADJUSTMENT_OUT,
+                quantityDelta: -(prevQty - nextQty),
+                unitCost: recQty.unitCost,
+                previousBalance: prevQty,
+                newBalance: nextQty,
+                balanceAfter: nextQty,
+                referenceType: 'PO_DELETED',
+                notes: `Stock reversal for deleted PO ${po.poNumber}`,
+              },
+            });
+          }
         }
       }
 

@@ -42,6 +42,13 @@ export class CashShiftsController {
     return this.cashShiftsService.getCurrentShift(actor);
   }
 
+  @Get('cash-shifts/suggested-opening')
+  @RequirePermissions('cash_shifts:view')
+  @ApiOperation({ summary: 'Get suggested opening cash float based on authoritative store physical cash balance' })
+  getSuggestedOpening(@CurrentUser() actor: AuthenticatedUser) {
+    return this.cashShiftsService.getSuggestedOpeningCash(actor);
+  }
+
   @Get('cash-shifts')
   @RequirePermissions('cash_shifts:view')
   @ApiOperation({ summary: 'List shift history' })

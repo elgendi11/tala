@@ -427,12 +427,15 @@ export class RevenuesService {
 
       let cashMoveId: string | null = null;
       if (original.channel === FinancialChannel.CASH) {
-        const shift = original.cashShiftId
+        let shift = original.cashShiftId
           ? await tx.cashShift.findUnique({ where: { id: original.cashShiftId } })
-          : await tx.cashShift.findFirst({
-              where: { storeId: actor.storeId, status: ShiftStatus.OPEN },
-              orderBy: { openedAt: 'desc' },
-            });
+          : null;
+        if (!shift || shift.status !== ShiftStatus.OPEN) {
+          shift = await tx.cashShift.findFirst({
+            where: { storeId: actor.storeId, status: ShiftStatus.OPEN },
+            orderBy: { openedAt: 'desc' },
+          });
+        }
         if (shift && shift.status === ShiftStatus.OPEN) {
           const cm = await tx.cashMovement.create({
             data: {

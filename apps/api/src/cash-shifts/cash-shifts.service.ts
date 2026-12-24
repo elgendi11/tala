@@ -5,7 +5,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { CashMovementType, ShiftStatus } from '@prisma/client';
+import { CashMovementType, FinancialChannel, MovementDirection, ShiftStatus } from '@prisma/client';
 import { Decimal, dMoney } from '../common/decimal.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
@@ -82,6 +82,66 @@ export class CashShiftsService {
     );
 
     return { ...shift, summary };
+  }
+
+  async getSuggestedOpeningCash(actor: AuthenticatedUser) {
+    const [cashShifts, finMovements] = await Promise.all([
+      this.prisma.cashShift.findMany({
+        where: { storeId: actor.storeId },
+        include: { movements: true },
+        orderBy: { openedAt: 'asc' },
+      }),
+      this.prisma.financialMovement?.findMany
+        ? this.prisma.financialMovement.findMany({
+            where: {
+              storeId: actor.storeId,
+              channel: FinancialChannel.CASH,
+              cashMovementId: null,
+            },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const seenRegisters = new Set<string>();
+    let physicalCashBalance = new Decimal(0);
+    for (const shift of cashShifts) {
+      const regKey = shift.cashRegisterId ?? '__default__';
+      const isFirstShiftForRegister = !seenRegisters.has(regKey);
+      seenRegisters.add(regKey);
+
+      for (const m of shift.movements) {
+        const amt = new Decimal(m.amount.toString());
+        if (m.type === CashMovementType.OPENING_FLOAT) {
+          if (isFirstShiftForRegister) {
+            physicalCashBalance = physicalCashBalance.plus(amt);
+          }
+        } else if (
+          m.type === CashMovementType.CASH_SALE ||
+          m.type === CashMovementType.CASH_IN
+        ) {
+          physicalCashBalance = physicalCashBalance.plus(amt);
+        } else if (
+          m.type === CashMovementType.CASH_REFUND ||
+          m.type === CashMovementType.CASH_OUT
+        ) {
+          physicalCashBalance = physicalCashBalance.minus(amt);
+        }
+      }
+    }
+
+    for (const fm of finMovements) {
+      if (fm.direction === MovementDirection.IN) {
+        physicalCashBalance = physicalCashBalance.plus(fm.amount.toString());
+      } else {
+        physicalCashBalance = physicalCashBalance.minus(fm.amount.toString());
+      }
+    }
+
+    const roundedBalance = dMoney(physicalCashBalance).toNumber();
+    return {
+      physicalCashBalance: roundedBalance,
+      suggestedOpeningCash: Math.max(0, roundedBalance),
+    };
   }
 
   async listShifts(actor: AuthenticatedUser, query: ListShiftsQueryDto) {

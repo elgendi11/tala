@@ -642,12 +642,20 @@ export class ExpensesService {
       // Reverse any financial movements created by payments on this expense
       for (const p of original.payments) {
         let cashMoveId: string | null = null;
-        if (p.channel === FinancialChannel.CASH && p.cashShiftId) {
-          const shift = await tx.cashShift.findUnique({ where: { id: p.cashShiftId } });
-          if (shift && shift.status === ShiftStatus.OPEN) {
+        if (p.channel === FinancialChannel.CASH) {
+          let targetShift = p.cashShiftId
+            ? await tx.cashShift.findUnique({ where: { id: p.cashShiftId } })
+            : null;
+          if (!targetShift || targetShift.status !== ShiftStatus.OPEN) {
+            targetShift = await tx.cashShift.findFirst({
+              where: { storeId: actor.storeId, status: ShiftStatus.OPEN },
+              orderBy: { openedAt: 'desc' },
+            });
+          }
+          if (targetShift && targetShift.status === ShiftStatus.OPEN) {
             const cm = await tx.cashMovement.create({
               data: {
-                cashShiftId: shift.id,
+                cashShiftId: targetShift.id,
                 performedById: actor.id,
                 type: CashMovementType.CASH_IN,
                 amount: Number(p.amount),

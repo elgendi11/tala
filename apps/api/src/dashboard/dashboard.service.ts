@@ -240,7 +240,7 @@ export class DashboardService {
     };
 
     const dailyCashInflows = dMoney(
-      new Decimal(todayCashRow.openingFloats).plus(todayCashRow.cashSales).plus(todayCashRow.cashIn)
+      new Decimal(todayCashRow.cashSales).plus(todayCashRow.cashIn)
     ).toNumber();
     const dailyCashOutflows = dMoney(
       new Decimal(todayCashRow.cashRefunds).plus(todayCashRow.cashOut)

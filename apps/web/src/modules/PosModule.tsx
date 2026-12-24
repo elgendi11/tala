@@ -148,7 +148,8 @@ export const PosModule: React.FC = () => {
 
   // Shift & Cash Movement Modals
   const [shiftModalOpen, setShiftModalOpen] = useState(false);
-  const [floatInput, setFloatInput] = useState('2000');
+  const [floatInput, setFloatInput] = useState('0');
+  const [suggestedOpeningCash, setSuggestedOpeningCash] = useState<number | null>(null);
   const [countedInput, setCountedInput] = useState('');
   const [closeReason, setCloseReason] = useState('');
   const [cashMoveDir, setCashMoveDir] = useState<'CASH_IN' | 'CASH_OUT'>('CASH_IN');
@@ -186,6 +187,18 @@ export const PosModule: React.FC = () => {
       setCategories(catRes);
       setCustomers(custRes.items);
       setCurrentShift(shiftRes);
+      if (!shiftRes) {
+        apiRequest<{ physicalCashBalance: number; suggestedOpeningCash: number }>('/v1/cash-shifts/suggested-opening')
+          .then((res) => {
+            setSuggestedOpeningCash(res.physicalCashBalance);
+            setFloatInput(String(res.suggestedOpeningCash));
+          })
+          .catch(() => {
+            setSuggestedOpeningCash(null);
+          });
+      } else {
+        setSuggestedOpeningCash(null);
+      }
     } catch (err) {
       if (!silent) {
         setApiError(err instanceof ApiError ? err.message : 'Failed to load POS terminal data');
@@ -579,11 +592,13 @@ export const PosModule: React.FC = () => {
   const handleCloseShift = async () => {
     if (!currentShift) return;
     setShiftErr(null);
+    const parsedCounted =
+      countedInput.trim() === '' ? currentShift.summary.expectedCash : Number(countedInput);
     try {
       await apiRequest(`/v1/cash-shifts/${currentShift.id}/close`, {
         method: 'POST',
         body: JSON.stringify({
-          actualCounted: Number(countedInput || currentShift.summary.expectedCash),
+          actualCounted: parsedCounted,
           reason: closeReason || undefined,
         }),
       });
@@ -1298,6 +1313,24 @@ export const PosModule: React.FC = () => {
                 </div>
               </div>
 
+              {currentShift.summary.expectedCash < 0 && (
+                <div
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: 10,
+                    background: 'rgba(220, 38, 38, 0.08)',
+                    border: '1px solid rgba(220, 38, 38, 0.25)',
+                    fontSize: 12.5,
+                    lineHeight: 1.5,
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  {lang === 'ar'
+                    ? 'تنبيه: المتوقع للوردية بالسالب لأن المدفوعات النقدية تجاوزت (العهدة الافتتاحية + مبيعات الوردية). إذا لم يكن هناك عجز أو زيادة فعلية، اترك خانة النقدية المعدودة فارغة لإغلاق الوردية بدون تسجيل فارق وهمي.'
+                    : 'Warning: Expected shift cash is negative because cash payouts exceeded opening float + shift sales. If there is no actual variance, leave Actual Counted blank to close without posting an artificial variance.'}
+                </div>
+              )}
+
               <Input
                 label={lang === 'ar' ? 'النقدية الفعلية المعدودة' : 'Actual Counted Cash'}
                 type="number"
@@ -1305,6 +1338,29 @@ export const PosModule: React.FC = () => {
                 onChange={(e) => setCountedInput(e.target.value)}
                 placeholder={String(currentShift.summary.expectedCash)}
               />
+              {(() => {
+                if (countedInput.trim() === '') return null;
+                const parsed = Number(countedInput);
+                if (Number.isNaN(parsed)) return null;
+                const variance = roundMoney(parsed - currentShift.summary.expectedCash);
+                if (variance === 0) return null;
+                return (
+                  <div
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: 10,
+                      background: 'rgba(217, 119, 6, 0.1)',
+                      border: '1px solid rgba(217, 119, 6, 0.35)',
+                      fontSize: 12.5,
+                      lineHeight: 1.5,
+                    }}
+                  >
+                    {lang === 'ar'
+                      ? `سيتم تسجيل حركة ${variance > 0 ? 'إيداع فارق (زيادة)' : 'سحب فارق (عجز)'} بقيمة ${formatMoney(Math.abs(variance))} على رصيد الصندوق عند الإغلاق.`
+                      : `Closing will post a ${variance > 0 ? 'CASH_IN (overage)' : 'CASH_OUT (shortage)'} adjustment of ${formatMoney(Math.abs(variance))} to the store cashbox.`}
+                  </div>
+                );
+              })()}
               <Input
                 label={lang === 'ar' ? 'سبب العجز / الزيادة (إن وجد)' : 'Variance Reason (if any)'}
                 value={closeReason}
@@ -1319,6 +1375,22 @@ export const PosModule: React.FC = () => {
             </>
           ) : (
             <>
+              {suggestedOpeningCash !== null && (
+                <div
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: 10,
+                    background: 'rgba(16, 185, 129, 0.08)',
+                    border: '1px solid rgba(16, 185, 129, 0.25)',
+                    fontSize: 12.5,
+                    lineHeight: 1.5,
+                  }}
+                >
+                  {lang === 'ar'
+                    ? `رصيد الصندوق الحالي على النظام: ${formatMoney(suggestedOpeningCash)} — تم اقتراحه تلقائياً كعهدة افتتاحية لتطابق الوردية مع الصندوق.`
+                    : `Current store cashbox balance: ${formatMoney(suggestedOpeningCash)} — pre-filled as opening float to keep shift reconciliation aligned.`}
+                </div>
+              )}
               <Input
                 label={lang === 'ar' ? 'العهدة الافتتاحية (ج.م)' : 'Opening Cash Float (EGP)'}
                 type="number"

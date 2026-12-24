@@ -349,9 +349,9 @@ export class BiFinancialService {
         bankOutflows: balances.bankOutflows,
       },
       dailyCashSummary: dailyCashRows.map((d) => {
+        // Exclude OPENING_FLOAT from netChange so shift carryover floats are not counted as new daily inflows
         const netChange = dMoney(
-          new Decimal(n(d.openingFloats))
-            .plus(n(d.cashSales))
+          new Decimal(n(d.cashSales))
             .plus(n(d.cashIn))
             .minus(n(d.cashRefunds))
             .minus(n(d.cashOut))

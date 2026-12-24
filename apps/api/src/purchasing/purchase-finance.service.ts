@@ -160,9 +160,10 @@ export class PurchaseFinanceService {
         include: { supplier: true },
       });
 
+      const freshSupplier = await tx.supplier.findUnique({ where: { id: dto.supplierId } });
       await tx.supplier.update({
         where: { id: dto.supplierId },
-        data: { balance: roundMoney(Number(supplier.balance) + totalAmount) },
+        data: { balance: roundMoney(Number((freshSupplier ?? supplier).balance) + totalAmount) },
       });
 
       let recordedPayment: any = null;
@@ -279,7 +280,17 @@ export class PurchaseFinanceService {
       });
       if (!inv) throw new NotFoundException('Purchase invoice not found for this store/supplier');
 
-      const remaining = roundMoney(Number(inv.totalAmount) - Number(inv.paidAmount));
+      const priorInvoiceReturns = tx.purchaseReturn?.findMany
+        ? await tx.purchaseReturn.findMany({
+            where: { purchaseInvoiceId: inv.id },
+            select: { totalCredit: true },
+          })
+        : [];
+      const totalReturned = roundMoney(
+        priorInvoiceReturns.reduce((s: number, r: any) => s + Number(r.totalCredit ?? 0), 0)
+      );
+      const effectiveInvoiceDue = roundMoney(Math.max(0, Number(inv.totalAmount) - totalReturned));
+      const remaining = roundMoney(Math.max(0, effectiveInvoiceDue - Number(inv.paidAmount)));
       if (amount > remaining) {
         throw new BadRequestException(
           `Payment (${amount}) exceeds invoice outstanding amount (${remaining})`
@@ -288,7 +299,7 @@ export class PurchaseFinanceService {
 
       const nextPaid = roundMoney(Number(inv.paidAmount) + amount);
       const nextStatus =
-        nextPaid >= roundMoney(Number(inv.totalAmount))
+        nextPaid >= effectiveInvoiceDue
           ? PaymentStatus.PAID
           : PaymentStatus.PARTIAL;
 
@@ -786,6 +797,25 @@ export class PurchaseFinanceService {
         where: { id: dto.supplierId },
         data: { balance: roundMoney(Number(supplier.balance) - totalCredit) },
       });
+
+      // Reconcile linked PurchaseInvoice paymentStatus after return credit
+      const allReturnsCredit = roundMoney(
+        priorReturns.reduce((s, pr) => s + Number(pr.totalCredit ?? 0), 0) + totalCredit
+      );
+      const effectiveDue = roundMoney(Math.max(0, Number(invoice.totalAmount) - allReturnsCredit));
+      const invPaid = roundMoney(Number(invoice.paidAmount));
+      const nextInvStatus =
+        effectiveDue <= 0 || invPaid >= effectiveDue
+          ? PaymentStatus.PAID
+          : invPaid > 0
+          ? PaymentStatus.PARTIAL
+          : PaymentStatus.UNPAID;
+      if (nextInvStatus !== invoice.paymentStatus && tx.purchaseInvoice?.update) {
+        await tx.purchaseInvoice.update({
+          where: { id: invoice.id },
+          data: { paymentStatus: nextInvStatus },
+        });
+      }
 
       return ret;
     });
