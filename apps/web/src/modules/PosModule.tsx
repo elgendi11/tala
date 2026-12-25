@@ -75,6 +75,7 @@ interface PosShift {
   id: string;
   status: 'OPEN' | 'CLOSED';
   openingCash: number;
+  storeCashboxBalance?: number;
   summary: {
     openingCash: number;
     cashSales: number;
@@ -148,13 +149,18 @@ export const PosModule: React.FC = () => {
 
   // Shift & Cash Movement Modals
   const [shiftModalOpen, setShiftModalOpen] = useState(false);
-  const [floatInput, setFloatInput] = useState('0');
-  const [suggestedOpeningCash, setSuggestedOpeningCash] = useState<number | null>(null);
+  const [addedOpeningInput, setAddedOpeningInput] = useState('0');
+  const [storeCashboxBalance, setStoreCashboxBalance] = useState<number | null>(null);
+  const [closeMode, setCloseMode] = useState<'WITHDRAW_ALL' | 'WITHDRAW_PARTIAL' | 'KEEP_ALL'>('WITHDRAW_ALL');
+  const [withdrawInput, setWithdrawInput] = useState('');
+  const [showVarianceForm, setShowVarianceForm] = useState(false);
+  const [showMidShiftMove, setShowMidShiftMove] = useState(false);
   const [countedInput, setCountedInput] = useState('');
   const [closeReason, setCloseReason] = useState('');
-  const [cashMoveDir, setCashMoveDir] = useState<'CASH_IN' | 'CASH_OUT'>('CASH_IN');
+  const [cashMoveDir, setCashMoveDir] = useState<'CASH_IN' | 'CASH_OUT'>('CASH_OUT');
   const [cashMoveAmt, setCashMoveAmt] = useState('');
   const [cashMoveReason, setCashMoveReason] = useState('');
+  const [shiftBusy, setShiftBusy] = useState(false);
   const [shiftErr, setShiftErr] = useState<string | null>(null);
 
   const searchRef = useRef<HTMLInputElement>(null);
@@ -190,14 +196,13 @@ export const PosModule: React.FC = () => {
       if (!shiftRes) {
         apiRequest<{ physicalCashBalance: number; suggestedOpeningCash: number }>('/v1/cash-shifts/suggested-opening')
           .then((res) => {
-            setSuggestedOpeningCash(res.physicalCashBalance);
-            setFloatInput(String(res.suggestedOpeningCash));
+            setStoreCashboxBalance(res.physicalCashBalance);
           })
           .catch(() => {
-            setSuggestedOpeningCash(null);
+            setStoreCashboxBalance(null);
           });
       } else {
-        setSuggestedOpeningCash(null);
+        setStoreCashboxBalance(shiftRes.storeCashboxBalance ?? shiftRes.summary.expectedCash);
       }
     } catch (err) {
       if (!silent) {
@@ -576,58 +581,171 @@ export const PosModule: React.FC = () => {
   }, [handleCheckout, invoiceModal]);
 
   const handleOpenShift = async () => {
+    if (shiftBusy) return;
     setShiftErr(null);
+    const carryover = roundMoney(Math.max(0, storeCashboxBalance ?? 0));
+    const addedVal = roundMoney(Number(addedOpeningInput) || 0);
+    if (addedVal < 0 || Number.isNaN(addedVal)) {
+      setShiftErr(lang === 'ar' ? 'أدخل مبلغاً صحيحاً (0 أو أكثر)' : 'Enter a valid non-negative amount');
+      return;
+    }
+    const totalOpening = roundMoney(carryover + addedVal);
+    setShiftBusy(true);
     try {
       await apiRequest('/v1/cash-shifts/open', {
         method: 'POST',
-        body: JSON.stringify({ openingCash: Number(floatInput) || 0 }),
+        body: JSON.stringify({
+          openingCash: totalOpening,
+          addedCash: addedVal,
+        }),
       });
       setShiftModalOpen(false);
+      setAddedOpeningInput('0');
+      pushNotification({
+        title: 'Shift Opened',
+        titleAr: 'تم فتح الوردية بنجاح',
+        message: `Opening drawer cash: ${formatMoney(totalOpening)}`,
+        messageAr: `العهدة الافتتاحية في الدرج الآن: ${formatMoney(totalOpening)}`,
+        type: 'gold',
+      });
       await loadPosData();
     } catch (err) {
       setShiftErr(err instanceof ApiError ? err.message : 'Unable to open shift');
+    } finally {
+      setShiftBusy(false);
     }
   };
 
   const handleCloseShift = async () => {
-    if (!currentShift) return;
+    if (!currentShift || shiftBusy) return;
     setShiftErr(null);
-    const parsedCounted =
-      countedInput.trim() === '' ? currentShift.summary.expectedCash : Number(countedInput);
+
+    const expected = currentShift.summary.expectedCash;
+    const storeBox = currentShift.storeCashboxBalance ?? expected;
+    const hasCountedOverride = showVarianceForm && countedInput.trim() !== '';
+    const parsedCounted = hasCountedOverride ? roundMoney(Number(countedInput)) : expected;
+    if (Number.isNaN(parsedCounted)) {
+      setShiftErr(lang === 'ar' ? 'أدخل مبلغ جرد صحيح' : 'Enter a valid counted amount');
+      return;
+    }
+
+    const variance = roundMoney(parsedCounted - expected);
+    if (variance !== 0 && !closeReason.trim()) {
+      setShiftErr(
+        lang === 'ar'
+          ? 'يرجى كتابة سبب العجز أو الزيادة'
+          : 'Please enter a reason for the cash variance'
+      );
+      return;
+    }
+
+    const boxAfterVariance = roundMoney(storeBox + variance);
+    const maxWithdrawable = roundMoney(Math.max(0, Math.max(parsedCounted, boxAfterVariance)));
+    let withdrawAmount = 0;
+    if (closeMode === 'WITHDRAW_ALL') {
+      withdrawAmount = roundMoney(Math.max(0, boxAfterVariance));
+    } else if (closeMode === 'WITHDRAW_PARTIAL') {
+      withdrawAmount = roundMoney(Number(withdrawInput) || 0);
+      if (Number.isNaN(withdrawAmount) || withdrawAmount < 0 || withdrawAmount > maxWithdrawable) {
+        setShiftErr(
+          lang === 'ar'
+            ? `المبلغ المسحوب يجب أن يكون بين 0 و ${formatMoney(maxWithdrawable)}`
+            : `Withdrawal must be between 0 and ${formatMoney(maxWithdrawable)}`
+        );
+        return;
+      }
+    }
+
+    setShiftBusy(true);
     try {
-      await apiRequest(`/v1/cash-shifts/${currentShift.id}/close`, {
+      const res = await apiRequest<{
+        withdrawnAmount?: number;
+        remainingCashboxBalance?: number;
+      }>(`/v1/cash-shifts/${currentShift.id}/close`, {
         method: 'POST',
         body: JSON.stringify({
-          actualCounted: parsedCounted,
-          reason: closeReason || undefined,
+          ...(hasCountedOverride ? { actualCounted: parsedCounted } : {}),
+          ...(withdrawAmount > 0
+            ? {
+                withdrawAmount,
+                withdrawReason:
+                  lang === 'ar'
+                    ? 'سحب نقدية إقفال الوردية'
+                    : 'Shift close cash withdrawal',
+              }
+            : {}),
+          ...(closeReason.trim() ? { reason: closeReason.trim() } : {}),
         }),
       });
+
       setShiftModalOpen(false);
       setCountedInput('');
       setCloseReason('');
+      setWithdrawInput('');
+      setCloseMode('WITHDRAW_ALL');
+      setShowVarianceForm(false);
+      setShowMidShiftMove(false);
+
+      const withdrawn = res?.withdrawnAmount ?? withdrawAmount;
+      const remaining = res?.remainingCashboxBalance ?? roundMoney(boxAfterVariance - withdrawn);
+      pushNotification({
+        title: 'Shift Closed',
+        titleAr: 'تم إغلاق الوردية بنجاح',
+        message:
+          withdrawn > 0
+            ? `Withdrawn ${formatMoney(withdrawn)} • Cashbox now ${formatMoney(remaining)}`
+            : `Cashbox balance: ${formatMoney(remaining)}`,
+        messageAr:
+          withdrawn > 0
+            ? `تم سحب ${formatMoney(withdrawn)} • رصيد الصندوق الآن ${formatMoney(remaining)}`
+            : `رصيد الصندوق الآن ${formatMoney(remaining)}`,
+        type: 'gold',
+      });
       await loadPosData();
     } catch (err) {
       setShiftErr(err instanceof ApiError ? err.message : 'Unable to close shift');
+    } finally {
+      setShiftBusy(false);
     }
   };
 
   const handleCashMovement = async () => {
-    if (!currentShift) return;
+    if (!currentShift || shiftBusy) return;
     setShiftErr(null);
+    const amt = roundMoney(Number(cashMoveAmt) || 0);
+    if (amt <= 0) {
+      setShiftErr(lang === 'ar' ? 'أدخل مبلغاً أكبر من صفر' : 'Enter an amount greater than 0');
+      return;
+    }
+    if (!cashMoveReason.trim()) {
+      setShiftErr(lang === 'ar' ? 'أدخل سبب الحركة النقدية' : 'Enter a reason for the cash movement');
+      return;
+    }
+    setShiftBusy(true);
     try {
       await apiRequest(`/v1/cash-shifts/${currentShift.id}/movements`, {
         method: 'POST',
         body: JSON.stringify({
           type: cashMoveDir,
-          amount: Number(cashMoveAmt),
-          reason: cashMoveReason,
+          amount: amt,
+          reason: cashMoveReason.trim(),
         }),
       });
       setCashMoveAmt('');
       setCashMoveReason('');
+      setShowMidShiftMove(false);
+      pushNotification({
+        title: 'Cash Movement Saved',
+        titleAr: 'تم تسجيل الحركة النقدية',
+        message: `${cashMoveDir === 'CASH_IN' ? '+' : '-'}${formatMoney(amt)}`,
+        messageAr: `${cashMoveDir === 'CASH_IN' ? 'إيداع' : 'سحب'} ${formatMoney(amt)}`,
+        type: 'gold',
+      });
       await loadPosData();
     } catch (err) {
       setShiftErr(err instanceof ApiError ? err.message : 'Failed to record cash movement');
+    } finally {
+      setShiftBusy(false);
     }
   };
 
@@ -660,7 +778,15 @@ export const PosModule: React.FC = () => {
               icon={currentShift ? <LockOpen size={14} /> : <Lock size={14} />}
               onClick={() => {
                 setShiftErr(null);
+                setAddedOpeningInput('0');
+                setCloseMode('WITHDRAW_ALL');
+                setWithdrawInput('');
+                setCountedInput('');
+                setCloseReason('');
+                setShowVarianceForm(false);
+                setShowMidShiftMove(false);
                 setShiftModalOpen(true);
+                loadPosData(true);
               }}
             >
               {lang === 'ar'
@@ -1259,153 +1385,446 @@ export const PosModule: React.FC = () => {
 
       <Modal
         open={shiftModalOpen}
-        onClose={() => setShiftModalOpen(false)}
-        title={lang === 'ar' ? 'إدارة وردية الصندوق' : 'Cash Register Shift'}
-        maxWidth={480}
+        onClose={() => !shiftBusy && setShiftModalOpen(false)}
+        title={
+          currentShift
+            ? lang === 'ar'
+              ? 'إقفال وردية الصندوق'
+              : 'Close Cash Shift'
+            : lang === 'ar'
+            ? 'فتح وردية الصندوق'
+            : 'Open Cash Shift'
+        }
+        maxWidth={500}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           {shiftErr && <div className="field-error">{shiftErr}</div>}
 
-          {currentShift ? (
-            <>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, fontSize: 13 }}>
-                <div>{lang === 'ar' ? 'الافتتاحي' : 'Opening'}: <strong className="tabular-nums">{formatMoney(currentShift.summary.openingCash)}</strong></div>
-                <div>{lang === 'ar' ? 'مبيعات نقدية' : 'Cash Sales'}: <strong className="tabular-nums">{formatMoney(currentShift.summary.cashSales)}</strong></div>
-                <div>{lang === 'ar' ? 'إيداع نقدي' : 'Cash In'}: <strong className="tabular-nums">{formatMoney(currentShift.summary.cashIn)}</strong></div>
-                <div>{lang === 'ar' ? 'مرتجع/صرف نقدي' : 'Refunds/Out'}: <strong className="tabular-nums">{formatMoney(currentShift.summary.cashRefunds + currentShift.summary.cashOut)}</strong></div>
-              </div>
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  fontSize: 15,
-                  fontWeight: 700,
-                  padding: '10px 0',
-                  borderTop: '1px solid var(--border-subtle)',
-                  borderBottom: '1px solid var(--border-subtle)',
-                  color: 'var(--gold-primary)',
-                }}
-              >
-                <span>{lang === 'ar' ? 'النقدية المتوقعة' : 'Expected Physical Cash'}</span>
-                <span className="tabular-nums">{formatMoney(currentShift.summary.expectedCash)}</span>
-              </div>
+          {currentShift ? (() => {
+            const expectedShiftCash = currentShift.summary.expectedCash;
+            const storeBox = currentShift.storeCashboxBalance ?? expectedShiftCash;
+            const boxMatchesShift = Math.abs(roundMoney(storeBox - expectedShiftCash)) < 0.01;
+            const hasOverride =
+              showVarianceForm && countedInput.trim() !== '' && !Number.isNaN(Number(countedInput));
+            const effectiveCounted = hasOverride ? roundMoney(Number(countedInput)) : expectedShiftCash;
+            const variance = roundMoney(effectiveCounted - expectedShiftCash);
+            const boxAfterVariance = roundMoney(storeBox + variance);
+            const effectiveWithdraw =
+              closeMode === 'WITHDRAW_ALL'
+                ? roundMoney(Math.max(0, boxAfterVariance))
+                : closeMode === 'WITHDRAW_PARTIAL'
+                ? roundMoney(Math.max(0, Number(withdrawInput) || 0))
+                : 0;
+            const remainingBox = roundMoney(boxAfterVariance - effectiveWithdraw);
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <div style={{ fontSize: 12.5, fontWeight: 600 }}>
-                  <ArrowDownUp size={13} /> {lang === 'ar' ? 'حركة نقدية (إيداع / سحب)' : 'Cash In / Cash Out'}
-                </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                  <Select
-                    value={cashMoveDir}
-                    onChange={(e) => setCashMoveDir(e.target.value as 'CASH_IN' | 'CASH_OUT')}
-                    options={[
-                      { value: 'CASH_IN', label: lang === 'ar' ? 'إيداع نقدي' : 'Cash In' },
-                      { value: 'CASH_OUT', label: lang === 'ar' ? 'سحب نقدي' : 'Cash Out' },
-                    ]}
-                  />
-                  <Input type="number" placeholder={lang === 'ar' ? 'المبلغ' : 'Amount'} value={cashMoveAmt} onChange={(e) => setCashMoveAmt(e.target.value)} />
-                </div>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <Input placeholder={lang === 'ar' ? 'السبب' : 'Reason'} value={cashMoveReason} onChange={(e) => setCashMoveReason(e.target.value)} />
-                  <Button variant="glass" size="sm" onClick={handleCashMovement}>
-                    {t.common.save}
-                  </Button>
-                </div>
-              </div>
-
-              {currentShift.summary.expectedCash < 0 && (
+            return (
+              <>
                 <div
+                  className="recessed-glass"
                   style={{
-                    padding: '10px 12px',
-                    borderRadius: 10,
-                    background: 'rgba(220, 38, 38, 0.08)',
-                    border: '1px solid rgba(220, 38, 38, 0.25)',
-                    fontSize: 12.5,
-                    lineHeight: 1.5,
-                    color: 'var(--text-primary)',
+                    padding: 12,
+                    borderRadius: 12,
+                    display: 'grid',
+                    gridTemplateColumns: '1fr 1fr',
+                    gap: '8px 12px',
+                    fontSize: 13,
                   }}
                 >
-                  {lang === 'ar'
-                    ? 'تنبيه: المتوقع للوردية بالسالب لأن المدفوعات النقدية تجاوزت (العهدة الافتتاحية + مبيعات الوردية). إذا لم يكن هناك عجز أو زيادة فعلية، اترك خانة النقدية المعدودة فارغة لإغلاق الوردية بدون تسجيل فارق وهمي.'
-                    : 'Warning: Expected shift cash is negative because cash payouts exceeded opening float + shift sales. If there is no actual variance, leave Actual Counted blank to close without posting an artificial variance.'}
+                  <div>
+                    <span style={{ color: 'var(--text-muted)' }}>
+                      {lang === 'ar' ? 'الافتتاحي' : 'Opening'}:
+                    </span>{' '}
+                    <strong className="tabular-nums">{formatMoney(currentShift.summary.openingCash)}</strong>
+                  </div>
+                  <div>
+                    <span style={{ color: 'var(--text-muted)' }}>
+                      {lang === 'ar' ? 'مبيعات نقدية' : 'Cash Sales'}:
+                    </span>{' '}
+                    <strong className="tabular-nums">{formatMoney(currentShift.summary.cashSales)}</strong>
+                  </div>
+                  <div>
+                    <span style={{ color: 'var(--text-muted)' }}>
+                      {lang === 'ar' ? 'إيداع نقدي' : 'Cash In'}:
+                    </span>{' '}
+                    <strong className="tabular-nums">{formatMoney(currentShift.summary.cashIn)}</strong>
+                  </div>
+                  <div>
+                    <span style={{ color: 'var(--text-muted)' }}>
+                      {lang === 'ar' ? 'مرتجعات نقدية' : 'Cash Refunds'}:
+                    </span>{' '}
+                    <strong className="tabular-nums">{formatMoney(currentShift.summary.cashRefunds)}</strong>
+                  </div>
+                  <div style={{ gridColumn: '1 / -1' }}>
+                    <span style={{ color: 'var(--text-muted)' }}>
+                      {lang === 'ar' ? 'مصروفات وسحوبات نقدية' : 'Cash Payouts / Out'}:
+                    </span>{' '}
+                    <strong className="tabular-nums">{formatMoney(currentShift.summary.cashOut)}</strong>
+                  </div>
                 </div>
-              )}
 
-              <Input
-                label={lang === 'ar' ? 'النقدية الفعلية المعدودة' : 'Actual Counted Cash'}
-                type="number"
-                value={countedInput}
-                onChange={(e) => setCountedInput(e.target.value)}
-                placeholder={String(currentShift.summary.expectedCash)}
-              />
-              {(() => {
-                if (countedInput.trim() === '') return null;
-                const parsed = Number(countedInput);
-                if (Number.isNaN(parsed)) return null;
-                const variance = roundMoney(parsed - currentShift.summary.expectedCash);
-                if (variance === 0) return null;
-                return (
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
+                    padding: '10px 12px',
+                    borderRadius: 12,
+                    background: 'rgba(212, 175, 55, 0.08)',
+                    border: '1px solid var(--border-gold)',
+                  }}
+                >
                   <div
                     style={{
-                      padding: '10px 12px',
-                      borderRadius: 10,
-                      background: 'rgba(217, 119, 6, 0.1)',
-                      border: '1px solid rgba(217, 119, 6, 0.35)',
-                      fontSize: 12.5,
-                      lineHeight: 1.5,
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      fontSize: 15,
+                      fontWeight: 700,
+                      color: 'var(--gold-primary)',
                     }}
                   >
-                    {lang === 'ar'
-                      ? `سيتم تسجيل حركة ${variance > 0 ? 'إيداع فارق (زيادة)' : 'سحب فارق (عجز)'} بقيمة ${formatMoney(Math.abs(variance))} على رصيد الصندوق عند الإغلاق.`
-                      : `Closing will post a ${variance > 0 ? 'CASH_IN (overage)' : 'CASH_OUT (shortage)'} adjustment of ${formatMoney(Math.abs(variance))} to the store cashbox.`}
+                    <span>
+                      {lang === 'ar' ? 'المبلغ الموجود في الصندوق الآن' : 'Current Cash in Drawer'}
+                    </span>
+                    <span className="tabular-nums">{formatMoney(storeBox)}</span>
                   </div>
-                );
-              })()}
-              <Input
-                label={lang === 'ar' ? 'سبب العجز / الزيادة (إن وجد)' : 'Variance Reason (if any)'}
-                value={closeReason}
-                onChange={(e) => setCloseReason(e.target.value)}
-              />
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-                <Button variant="glass" onClick={() => setShiftModalOpen(false)}>{t.common.close}</Button>
-                <Button variant="danger" onClick={handleCloseShift}>
-                  {lang === 'ar' ? 'إغلاق الوردية' : 'Close Shift'}
-                </Button>
-              </div>
-            </>
-          ) : (
-            <>
-              {suggestedOpeningCash !== null && (
+                  {!boxMatchesShift && (
+                    <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                      {lang === 'ar'
+                        ? `صافي الوردية الحالية فقط: ${formatMoney(expectedShiftCash)} • إجمالي الصندوق بالداشبورد: ${formatMoney(storeBox)}`
+                        : `This shift net: ${formatMoney(expectedShiftCash)} • Store cashbox total: ${formatMoney(storeBox)}`}
+                    </div>
+                  )}
+                </div>
+
+                {/* Simple Boutique Closing Action */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div style={{ fontSize: 12.5, fontWeight: 600 }}>
+                    {lang === 'ar' ? 'ماذا ستفعل بالنقدية عند إقفال الوردية؟' : 'Closing Cash Action'}
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: 6 }}>
+                    {(
+                      [
+                        {
+                          id: 'WITHDRAW_ALL',
+                          label:
+                            lang === 'ar'
+                              ? 'سحب كامل المبلغ وتصفير الصندوق (الأسهل يومياً)'
+                              : 'Withdraw All & Zero Drawer',
+                        },
+                        {
+                          id: 'WITHDRAW_PARTIAL',
+                          label:
+                            lang === 'ar'
+                              ? 'سحب جزء وترك باقي في الدرج'
+                              : 'Withdraw Partial & Keep Float',
+                        },
+                        {
+                          id: 'KEEP_ALL',
+                          label:
+                            lang === 'ar'
+                              ? 'إغلاق بدون سحب (ترك الفلوس في الدرج)'
+                              : 'Close Without Withdrawal',
+                        },
+                      ] as const
+                    ).map((opt) => (
+                      <Button
+                        key={opt.id}
+                        type="button"
+                        size="sm"
+                        variant={closeMode === opt.id ? 'primary' : 'glass'}
+                        onClick={() => {
+                          setCloseMode(opt.id);
+                          setShiftErr(null);
+                        }}
+                        style={{ justifyContent: 'flex-start' }}
+                      >
+                        {opt.label}
+                      </Button>
+                    ))}
+                  </div>
+
+                  {closeMode === 'WITHDRAW_PARTIAL' && (
+                    <Input
+                      label={lang === 'ar' ? 'المبلغ المسحوب من الصندوق (ج.م)' : 'Amount to Withdraw (EGP)'}
+                      type="number"
+                      min={0}
+                      max={Math.max(0, Math.max(effectiveCounted, boxAfterVariance))}
+                      value={withdrawInput}
+                      onChange={(e) => setWithdrawInput(e.target.value)}
+                      placeholder={String(Math.max(0, boxAfterVariance))}
+                    />
+                  )}
+                </div>
+
+                {/* Clear Result Preview */}
                 <div
                   style={{
                     padding: '10px 12px',
                     borderRadius: 10,
                     background: 'rgba(16, 185, 129, 0.08)',
-                    border: '1px solid rgba(16, 185, 129, 0.25)',
+                    border: '1px solid rgba(16, 185, 129, 0.28)',
                     fontSize: 12.5,
-                    lineHeight: 1.5,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
                   }}
                 >
-                  {lang === 'ar'
-                    ? `رصيد الصندوق الحالي على النظام: ${formatMoney(suggestedOpeningCash)} — تم اقتراحه تلقائياً كعهدة افتتاحية لتطابق الوردية مع الصندوق.`
-                    : `Current store cashbox balance: ${formatMoney(suggestedOpeningCash)} — pre-filled as opening float to keep shift reconciliation aligned.`}
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span>{lang === 'ar' ? 'سيتم سحبه من الصندوق عند الإقفال:' : 'Withdrawn at close:'}</span>
+                    <strong className="tabular-nums">{formatMoney(effectiveWithdraw)}</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span>{lang === 'ar' ? 'رصيد الصندوق بالداشبورد بعد الإقفال:' : 'Cashbox balance after close:'}</span>
+                    <strong className="tabular-nums" style={{ color: 'var(--gold-primary)' }}>
+                      {formatMoney(remainingBox)}
+                    </strong>
+                  </div>
                 </div>
-              )}
-              <Input
-                label={lang === 'ar' ? 'العهدة الافتتاحية (ج.م)' : 'Opening Cash Float (EGP)'}
-                type="number"
-                min={0}
-                value={floatInput}
-                onChange={(e) => setFloatInput(e.target.value)}
-              />
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-                <Button variant="glass" onClick={() => setShiftModalOpen(false)}>{t.common.cancel}</Button>
-                <Button variant="primary" onClick={handleOpenShift}>
-                  {lang === 'ar' ? 'فتح الوردية' : 'Open Shift'}
-                </Button>
-              </div>
-            </>
-          )}
+
+                {/* Optional Secondary Tools (Collapsed by default for simplicity) */}
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    icon={<ArrowDownUp size={13} />}
+                    onClick={() => setShowMidShiftMove((v) => !v)}
+                  >
+                    {lang === 'ar'
+                      ? showMidShiftMove
+                        ? 'إخفاء حركة أثناء الوردية'
+                        : 'إيداع / سحب أثناء الوردية'
+                      : showMidShiftMove
+                      ? 'Hide Mid-Shift Move'
+                      : 'Mid-Shift Cash In/Out'}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setShowVarianceForm((v) => {
+                        if (v) {
+                          setCountedInput('');
+                          setCloseReason('');
+                        }
+                        return !v;
+                      });
+                    }}
+                  >
+                    {lang === 'ar'
+                      ? showVarianceForm
+                        ? 'إلغاء تسجيل فرق جرد'
+                        : 'يوجد عجز أو زيادة في الدرج؟'
+                      : showVarianceForm
+                      ? 'Cancel Variance Entry'
+                      : 'Report Shortage / Overage?'}
+                  </Button>
+                </div>
+
+                {showMidShiftMove && (
+                  <div
+                    className="recessed-glass"
+                    style={{ padding: 12, borderRadius: 10, display: 'flex', flexDirection: 'column', gap: 8 }}
+                  >
+                    <div style={{ fontSize: 12.5, fontWeight: 600 }}>
+                      {lang === 'ar' ? 'حركة نقدية أثناء الوردية (تُحفظ فوراً)' : 'Mid-Shift Cash Movement'}
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                      <Select
+                        value={cashMoveDir}
+                        onChange={(e) => setCashMoveDir(e.target.value as 'CASH_IN' | 'CASH_OUT')}
+                        options={[
+                          { value: 'CASH_OUT', label: lang === 'ar' ? 'سحب نقدي' : 'Cash Out' },
+                          { value: 'CASH_IN', label: lang === 'ar' ? 'إيداع نقدي' : 'Cash In' },
+                        ]}
+                      />
+                      <Input
+                        type="number"
+                        min={0}
+                        placeholder={lang === 'ar' ? 'المبلغ' : 'Amount'}
+                        value={cashMoveAmt}
+                        onChange={(e) => setCashMoveAmt(e.target.value)}
+                      />
+                    </div>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <Input
+                        placeholder={lang === 'ar' ? 'السبب (مثال: مصروف نثري / تصحيح)' : 'Reason'}
+                        value={cashMoveReason}
+                        onChange={(e) => setCashMoveReason(e.target.value)}
+                      />
+                      <Button variant="glass" size="sm" disabled={shiftBusy} onClick={handleCashMovement}>
+                        {t.common.save}
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
+                {showVarianceForm && (
+                  <div
+                    className="recessed-glass"
+                    style={{ padding: 12, borderRadius: 10, display: 'flex', flexDirection: 'column', gap: 8 }}
+                  >
+                    <Input
+                      label={
+                        lang === 'ar'
+                          ? `النقدية الفعلية المعدودة للوردية (المتوقع: ${formatMoney(expectedShiftCash)})`
+                          : `Actual Counted Shift Cash (Expected: ${formatMoney(expectedShiftCash)})`
+                      }
+                      type="number"
+                      value={countedInput}
+                      onChange={(e) => setCountedInput(e.target.value)}
+                      placeholder={String(expectedShiftCash)}
+                    />
+                    {variance !== 0 && (
+                      <div
+                        style={{
+                          padding: '8px 10px',
+                          borderRadius: 8,
+                          background: 'rgba(217, 119, 6, 0.1)',
+                          border: '1px solid rgba(217, 119, 6, 0.35)',
+                          fontSize: 12,
+                        }}
+                      >
+                        {lang === 'ar'
+                          ? `سيتم تسجيل ${variance > 0 ? 'زيادة' : 'عجز'} بقيمة ${formatMoney(Math.abs(variance))} على رصيد الصندوق.`
+                          : `Will post a ${variance > 0 ? 'CASH_IN overage' : 'CASH_OUT shortage'} of ${formatMoney(Math.abs(variance))}.`}
+                      </div>
+                    )}
+                    <Input
+                      label={lang === 'ar' ? 'سبب العجز / الزيادة' : 'Variance Reason'}
+                      value={closeReason}
+                      onChange={(e) => setCloseReason(e.target.value)}
+                    />
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, paddingTop: 4 }}>
+                  <Button variant="glass" disabled={shiftBusy} onClick={() => setShiftModalOpen(false)}>
+                    {t.common.close}
+                  </Button>
+                  <Button variant="danger" disabled={shiftBusy} onClick={handleCloseShift}>
+                    {shiftBusy
+                      ? t.common.loading
+                      : lang === 'ar'
+                      ? closeMode === 'WITHDRAW_ALL'
+                        ? 'سحب وتصفير وإغلاق الوردية'
+                        : 'إغلاق الوردية'
+                      : closeMode === 'WITHDRAW_ALL'
+                      ? 'Withdraw & Close Shift'
+                      : 'Close Shift'}
+                  </Button>
+                </div>
+              </>
+            );
+          })() : (() => {
+            const carryover = roundMoney(Math.max(0, storeCashboxBalance ?? 0));
+            const addedVal = roundMoney(Math.max(0, Number(addedOpeningInput) || 0));
+            const totalOpening = roundMoney(carryover + addedVal);
+
+            return (
+              <>
+                {carryover > 0 ? (
+                  <div
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: 10,
+                      background: 'rgba(212, 175, 55, 0.09)',
+                      border: '1px solid var(--border-gold)',
+                      fontSize: 12.5,
+                      lineHeight: 1.5,
+                    }}
+                  >
+                    {lang === 'ar'
+                      ? `يوجد رصيد متبقي حالياً في الصندوق: ${formatMoney(carryover)} — سيتم استلامه تلقائياً في الوردية بدون أي ازدواجية.`
+                      : `Existing cashbox balance: ${formatMoney(carryover)} — carried over automatically with no duplication.`}
+                  </div>
+                ) : (
+                  <div
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: 10,
+                      background: 'rgba(16, 185, 129, 0.08)',
+                      border: '1px solid rgba(16, 185, 129, 0.25)',
+                      fontSize: 12.5,
+                      lineHeight: 1.5,
+                    }}
+                  >
+                    {lang === 'ar'
+                      ? 'الصندوق مصفّر الآن (٠٫٠٠ ج.م). اكتب المبلغ اللي هتحطه في الدرج الصبح (أو اتركه 0) وهيتثبت في الوردية والداشبورد.'
+                      : 'Cashbox is currently 0.00 EGP. Enter any cash you place in the drawer now (or leave 0).'}
+                  </div>
+                )}
+
+                <Input
+                  label={
+                    carryover > 0
+                      ? lang === 'ar'
+                        ? 'مبلغ إضافي جديد هتحطه في الدرج الآن (اختياري)'
+                        : 'Extra Cash Added to Drawer Now (Optional)'
+                      : lang === 'ar'
+                      ? 'العهدة الافتتاحية اللي هتحطها في الدرج الآن (ج.م)'
+                      : 'Opening Cash Put in Drawer Now (EGP)'
+                  }
+                  type="number"
+                  min={0}
+                  value={addedOpeningInput}
+                  onChange={(e) => setAddedOpeningInput(e.target.value)}
+                />
+
+                {carryover === 0 && (
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    {[0, 500, 1000, 2000].map((preset) => (
+                      <Button
+                        key={preset}
+                        type="button"
+                        size="sm"
+                        variant={addedVal === preset ? 'primary' : 'glass'}
+                        onClick={() => setAddedOpeningInput(String(preset))}
+                      >
+                        {preset === 0
+                          ? lang === 'ar'
+                            ? '0 (بدون عهدة)'
+                            : '0 (Empty)'
+                          : formatMoney(preset)}
+                      </Button>
+                    ))}
+                  </div>
+                )}
+
+                <div
+                  className="recessed-glass"
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: 10,
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    fontSize: 13.5,
+                    fontWeight: 700,
+                  }}
+                >
+                  <span>{lang === 'ar' ? 'رصيد الدرج والصندوق عند الفتح:' : 'Opening Drawer & Cashbox:'}</span>
+                  <span className="tabular-nums" style={{ color: 'var(--gold-primary)' }}>
+                    {formatMoney(totalOpening)}
+                  </span>
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+                  <Button variant="glass" disabled={shiftBusy} onClick={() => setShiftModalOpen(false)}>
+                    {t.common.cancel}
+                  </Button>
+                  <Button variant="primary" disabled={shiftBusy} onClick={handleOpenShift}>
+                    {shiftBusy
+                      ? t.common.loading
+                      : lang === 'ar'
+                      ? 'فتح الوردية'
+                      : 'Open Shift'}
+                  </Button>
+                </div>
+              </>
+            );
+          })()}
         </div>
       </Modal>
     </div>

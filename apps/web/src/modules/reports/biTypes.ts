@@ -247,6 +247,7 @@ export interface FinancialBiResponse {
   dailyCashSummary: {
     date: string;
     openingFloats: number;
+    addedOpeningFloats?: number;
     cashSales: number;
     cashIn: number;
     cashRefunds: number;

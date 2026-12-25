@@ -1,6 +1,5 @@
 import { Injectable } from '@nestjs/common';
 import {
-  CashMovementType,
   ExpenseStatus,
   FinancialChannel,
   InvoiceStatus,
@@ -9,6 +8,7 @@ import {
   RevenueStatus,
 } from '@prisma/client';
 import { Decimal, dMoney } from '../common/decimal.util';
+import { computePhysicalCashBalance } from '../common/cash-balance.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthenticatedUser } from '../auth/decorators/current-user.decorator';
 import { normalizeDateBounds } from '../reports/dto/reports.dto';
@@ -103,50 +103,12 @@ export class FinancialReportsService {
     ]);
 
     // 1. Authoritative Physical Cash Balance from CashShifts & CashMovements
-    // Only count OPENING_FLOAT on the earliest shift per cash register so carrying over
-    // a drawer float when opening a subsequent shift never double-counts cash.
-    const sortedShifts = [...cashShifts].sort(
-      (a, b) => new Date(a.openedAt).getTime() - new Date(b.openedAt).getTime()
+    // Shared with CashShiftsService so opening floats (first shift or newly deposited)
+    // and closing withdrawals stay 100% in sync across Dashboard and POS.
+    const physicalCashBalance = computePhysicalCashBalance(
+      cashShifts as any,
+      finMovements as any
     );
-    const seenRegisters = new Set<string>();
-    let physicalCashBalance = new Decimal(0);
-    for (const shift of sortedShifts) {
-      const regKey = shift.cashRegisterId ?? '__default__';
-      const isFirstShiftForRegister = !seenRegisters.has(regKey);
-      seenRegisters.add(regKey);
-
-      for (const m of shift.movements) {
-        const amt = new Decimal(m.amount.toString());
-        if (m.type === CashMovementType.OPENING_FLOAT) {
-          if (isFirstShiftForRegister) {
-            physicalCashBalance = physicalCashBalance.plus(amt);
-          }
-        } else if (
-          m.type === CashMovementType.CASH_SALE ||
-          m.type === CashMovementType.CASH_IN
-        ) {
-          physicalCashBalance = physicalCashBalance.plus(amt);
-        } else if (
-          m.type === CashMovementType.CASH_REFUND ||
-          m.type === CashMovementType.CASH_OUT
-        ) {
-          physicalCashBalance = physicalCashBalance.minus(amt);
-        }
-      }
-    }
-
-    // Also apply CASH FinancialMovements recorded without an open CashShift
-    // (e.g. SUPPLIER_PAYMENT, EXPENSE_REVERSAL, MANUAL_REVENUE_REVERSAL;
-    // entries with cashMovementId already affect physicalCashBalance via cashShifts.movements above)
-    for (const fm of finMovements) {
-      if (fm.channel === FinancialChannel.CASH && !fm.cashMovementId) {
-        if (fm.direction === MovementDirection.IN) {
-          physicalCashBalance = physicalCashBalance.plus(fm.amount.toString());
-        } else {
-          physicalCashBalance = physicalCashBalance.minus(fm.amount.toString());
-        }
-      }
-    }
 
     // 2. Bank / Non-Cash Balance (strictly isolated from Physical Cash)
     let bankInflows = new Decimal(0);

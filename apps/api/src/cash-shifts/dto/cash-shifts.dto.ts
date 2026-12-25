@@ -23,6 +23,17 @@ export class OpenCashShiftDto {
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   openingCash!: number;
+
+  @ApiPropertyOptional({
+    example: 2000,
+    description:
+      'Fresh physical cash placed into the drawer at shift open (not carried over from prior shifts). Recorded so store cashbox balance matches opening cash.',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  addedCash?: number;
 }
 
 export enum ShiftCashMovementDirection {
@@ -53,11 +64,33 @@ export class CreateCashMovementDto {
 }
 
 export class CloseCashShiftDto {
-  @ApiProperty({ example: 2450 })
+  @ApiPropertyOptional({
+    example: 2450,
+    description:
+      'Actual physical cash counted before closing withdrawal. Omit to reconcile cleanly with expectedCash (zero variance).',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  actualCounted?: number;
+
+  @ApiPropertyOptional({
+    example: 2450,
+    description:
+      'Physical cash swept/withdrawn from the drawer on shift close (recorded as a normal CASH_OUT movement rather than a variance).',
+  })
+  @IsOptional()
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
-  actualCounted!: number;
+  withdrawAmount?: number;
+
+  @ApiPropertyOptional({
+    description: 'Optional note for the closing cash withdrawal movement.',
+  })
+  @IsOptional()
+  @IsString()
+  withdrawReason?: string;
 
   @ApiPropertyOptional()
   @IsOptional()

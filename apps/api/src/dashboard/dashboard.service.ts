@@ -232,6 +232,7 @@ export class DashboardService {
     ) ?? {
       date: targetDay,
       openingFloats: 0,
+      addedOpeningFloats: 0,
       cashSales: 0,
       cashIn: 0,
       cashRefunds: 0,
@@ -240,7 +241,9 @@ export class DashboardService {
     };
 
     const dailyCashInflows = dMoney(
-      new Decimal(todayCashRow.cashSales).plus(todayCashRow.cashIn)
+      new Decimal(todayCashRow.cashSales)
+        .plus(todayCashRow.cashIn)
+        .plus(todayCashRow.addedOpeningFloats ?? 0)
     ).toNumber();
     const dailyCashOutflows = dMoney(
       new Decimal(todayCashRow.cashRefunds).plus(todayCashRow.cashOut)

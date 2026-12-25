@@ -5,8 +5,9 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { CashMovementType, FinancialChannel, MovementDirection, ShiftStatus } from '@prisma/client';
+import { CashMovementType, FinancialChannel, ShiftStatus } from '@prisma/client';
 import { Decimal, dMoney } from '../common/decimal.util';
+import { computePhysicalCashBalance } from '../common/cash-balance.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { AuthenticatedUser } from '../auth/decorators/current-user.decorator';
@@ -65,36 +66,19 @@ export class CashShiftsService {
     });
   }
 
-  async getCurrentShift(actor: AuthenticatedUser) {
-    const shift = await this.prisma.cashShift.findFirst({
-      where: { storeId: actor.storeId, status: ShiftStatus.OPEN },
-      orderBy: { openedAt: 'desc' },
-      include: {
-        cashRegister: true,
-        movements: { orderBy: { createdAt: 'asc' } },
-      },
-    });
-    if (!shift) return null;
-
-    const summary = computeShiftCashSummary(
-      shift.openingCash.toString(),
-      shift.movements.map((m) => ({ type: m.type, amount: m.amount.toString() }))
-    );
-
-    return { ...shift, summary };
-  }
-
-  async getSuggestedOpeningCash(actor: AuthenticatedUser) {
+  private async loadStoreCashboxBalance(storeId: string): Promise<Decimal> {
     const [cashShifts, finMovements] = await Promise.all([
-      this.prisma.cashShift.findMany({
-        where: { storeId: actor.storeId },
-        include: { movements: true },
-        orderBy: { openedAt: 'asc' },
-      }),
+      this.prisma.cashShift?.findMany
+        ? this.prisma.cashShift.findMany({
+            where: { storeId },
+            include: { movements: true },
+            orderBy: { openedAt: 'asc' },
+          })
+        : Promise.resolve([]),
       this.prisma.financialMovement?.findMany
         ? this.prisma.financialMovement.findMany({
             where: {
-              storeId: actor.storeId,
+              storeId,
               channel: FinancialChannel.CASH,
               cashMovementId: null,
             },
@@ -102,42 +86,38 @@ export class CashShiftsService {
         : Promise.resolve([]),
     ]);
 
-    const seenRegisters = new Set<string>();
-    let physicalCashBalance = new Decimal(0);
-    for (const shift of cashShifts) {
-      const regKey = shift.cashRegisterId ?? '__default__';
-      const isFirstShiftForRegister = !seenRegisters.has(regKey);
-      seenRegisters.add(regKey);
+    return computePhysicalCashBalance(cashShifts as any, finMovements as any);
+  }
 
-      for (const m of shift.movements) {
-        const amt = new Decimal(m.amount.toString());
-        if (m.type === CashMovementType.OPENING_FLOAT) {
-          if (isFirstShiftForRegister) {
-            physicalCashBalance = physicalCashBalance.plus(amt);
-          }
-        } else if (
-          m.type === CashMovementType.CASH_SALE ||
-          m.type === CashMovementType.CASH_IN
-        ) {
-          physicalCashBalance = physicalCashBalance.plus(amt);
-        } else if (
-          m.type === CashMovementType.CASH_REFUND ||
-          m.type === CashMovementType.CASH_OUT
-        ) {
-          physicalCashBalance = physicalCashBalance.minus(amt);
-        }
-      }
-    }
+  async getCurrentShift(actor: AuthenticatedUser) {
+    const [shift, storeCashboxBalance] = await Promise.all([
+      this.prisma.cashShift.findFirst({
+        where: { storeId: actor.storeId, status: ShiftStatus.OPEN },
+        orderBy: { openedAt: 'desc' },
+        include: {
+          cashRegister: true,
+          movements: { orderBy: { createdAt: 'asc' } },
+        },
+      }),
+      this.loadStoreCashboxBalance(actor.storeId),
+    ]);
+    if (!shift) return null;
 
-    for (const fm of finMovements) {
-      if (fm.direction === MovementDirection.IN) {
-        physicalCashBalance = physicalCashBalance.plus(fm.amount.toString());
-      } else {
-        physicalCashBalance = physicalCashBalance.minus(fm.amount.toString());
-      }
-    }
+    const summary = computeShiftCashSummary(
+      shift.openingCash.toString(),
+      shift.movements.map((m) => ({ type: m.type, amount: m.amount.toString() }))
+    );
 
-    const roundedBalance = dMoney(physicalCashBalance).toNumber();
+    return {
+      ...shift,
+      summary,
+      storeCashboxBalance: storeCashboxBalance.toNumber(),
+    };
+  }
+
+  async getSuggestedOpeningCash(actor: AuthenticatedUser) {
+    const physicalCashBalance = await this.loadStoreCashboxBalance(actor.storeId);
+    const roundedBalance = physicalCashBalance.toNumber();
     return {
       physicalCashBalance: roundedBalance,
       suggestedOpeningCash: Math.max(0, roundedBalance),
@@ -186,8 +166,20 @@ export class CashShiftsService {
     }
 
     const openingCash = dMoney(dto.openingCash);
+    const addedCash = dMoney(dto.addedCash ?? 0);
+    if (addedCash.gt(openingCash)) {
+      throw new BadRequestException('Added opening cash cannot exceed total opening cash');
+    }
 
     const shift = await this.prisma.$transaction(async (tx) => {
+      const priorShift = await tx.cashShift.findFirst({
+        where: {
+          storeId: actor.storeId,
+          cashRegisterId: register.id,
+        },
+      });
+      const hasPriorShift = Boolean(priorShift);
+
       const created = await tx.cashShift.create({
         data: {
           storeId: actor.storeId,
@@ -200,18 +192,47 @@ export class CashShiftsService {
         include: { cashRegister: true, movements: true },
       });
 
-      await tx.cashMovement.create({
-        data: {
-          cashShiftId: created.id,
-          performedById: actor.id,
-          type: CashMovementType.OPENING_FLOAT,
-          amount: openingCash.toNumber(),
-          reason: 'Shift opening float',
-        },
-      });
+      if (!hasPriorShift) {
+        await tx.cashMovement.create({
+          data: {
+            cashShiftId: created.id,
+            performedById: actor.id,
+            type: CashMovementType.OPENING_FLOAT,
+            amount: openingCash.toNumber(),
+            reason: 'Shift opening float',
+          },
+        });
+      } else {
+        const carryover = dMoney(openingCash.minus(addedCash));
+        if (carryover.gt(0) || openingCash.isZero()) {
+          await tx.cashMovement.create({
+            data: {
+              cashShiftId: created.id,
+              performedById: actor.id,
+              type: CashMovementType.OPENING_FLOAT,
+              amount: carryover.toNumber(),
+              reason: 'Shift opening float (carryover)',
+            },
+          });
+        }
+        if (addedCash.gt(0)) {
+          await tx.cashMovement.create({
+            data: {
+              cashShiftId: created.id,
+              performedById: actor.id,
+              type: CashMovementType.OPENING_FLOAT,
+              amount: addedCash.toNumber(),
+              reason: 'عهدة افتتاحية مضافة للدرج / Shift opening float added',
+              referenceId: created.id,
+            },
+          });
+        }
+      }
 
       return created;
     });
+
+    const storeCashboxBalance = await this.loadStoreCashboxBalance(actor.storeId);
 
     await this.auditService.log({
       storeId: actor.storeId,
@@ -219,13 +240,20 @@ export class CashShiftsService {
       action: 'CASH_SHIFT_OPENED',
       entityType: 'CashShift',
       entityId: shift.id,
-      afterData: { cashRegisterId: register.id, openingCash: openingCash.toNumber() },
+      afterData: {
+        cashRegisterId: register.id,
+        openingCash: openingCash.toNumber(),
+        addedCash: addedCash.toNumber(),
+        storeCashboxBalance: storeCashboxBalance.toNumber(),
+      },
       ipAddress,
     });
 
     return {
       ...shift,
       summary: computeShiftCashSummary(openingCash, []),
+      addedCash: addedCash.toNumber(),
+      storeCashboxBalance: storeCashboxBalance.toNumber(),
     };
   }
 
@@ -325,8 +353,21 @@ export class CashShiftsService {
     );
 
     const expected = new Decimal(summary.expectedCash);
-    const counted = dMoney(dto.actualCounted);
+    const counted =
+      dto.actualCounted !== undefined && dto.actualCounted !== null
+        ? dMoney(dto.actualCounted)
+        : expected;
+
+    if (counted.lt(0) && expected.gte(0)) {
+      throw new BadRequestException('Actual counted cash cannot be negative');
+    }
+
     const difference = dMoney(counted.minus(expected));
+    const withdraw = dMoney(dto.withdrawAmount ?? 0);
+
+    if (withdraw.lt(0)) {
+      throw new BadRequestException('Withdrawal amount cannot be negative');
+    }
 
     if (!difference.isZero() && !dto.reason?.trim()) {
       throw new BadRequestException('Reason is required when there is a cash variance');
@@ -377,6 +418,15 @@ export class CashShiftsService {
       );
     }
 
+    const storeCashboxBeforeClose = await this.loadStoreCashboxBalance(actor.storeId);
+    const cashboxAfterVariance = dMoney(storeCashboxBeforeClose.plus(difference));
+    const maxWithdrawable = Decimal.max(0, Decimal.max(counted, cashboxAfterVariance));
+    if (withdraw.gt(maxWithdrawable)) {
+      throw new BadRequestException(
+        `Withdrawal amount (${withdraw.toFixed(2)}) exceeds available cash (${maxWithdrawable.toFixed(2)})`
+      );
+    }
+
     const closed = await this.prisma.$transaction(async (tx) => {
       if (!difference.isZero()) {
         await tx.cashMovement.create({
@@ -387,6 +437,22 @@ export class CashShiftsService {
             type: difference.gt(0) ? CashMovementType.CASH_IN : CashMovementType.CASH_OUT,
             amount: difference.abs().toNumber(),
             reason: `Shift close variance: ${dto.reason!.trim()}`,
+            referenceId: shift.id,
+          },
+        });
+      }
+
+      if (withdraw.gt(0)) {
+        await tx.cashMovement.create({
+          data: {
+            cashShiftId: shift.id,
+            performedById: actor.id,
+            approvedById: verifiedSupervisorId ?? actor.id,
+            type: CashMovementType.CASH_OUT,
+            amount: withdraw.toNumber(),
+            reason:
+              dto.withdrawReason?.trim() ||
+              'سحب نقدية إقفال الوردية / Shift close cash withdrawal',
             referenceId: shift.id,
           },
         });
@@ -409,6 +475,8 @@ export class CashShiftsService {
       });
     });
 
+    const remainingCashboxBalance = dMoney(cashboxAfterVariance.minus(withdraw)).toNumber();
+
     await this.auditService.log({
       storeId: actor.storeId,
       userId: actor.id,
@@ -419,12 +487,19 @@ export class CashShiftsService {
         expectedCash: expected.toNumber(),
         actualCounted: counted.toNumber(),
         cashDifference: difference.toNumber(),
+        withdrawnAmount: withdraw.toNumber(),
+        remainingCashboxBalance,
         closeReason: dto.reason,
       },
       ipAddress,
     });
 
-    return { ...closed, summary };
+    return {
+      ...closed,
+      summary,
+      withdrawnAmount: withdraw.toNumber(),
+      remainingCashboxBalance,
+    };
   }
 }
 

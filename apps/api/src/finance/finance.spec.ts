@@ -886,6 +886,31 @@ describe('Phase G: Expenses, Revenue & Financial Management (Unit & HTTP Mock Su
 
     expect(after.body.metrics.operatingExpenses).toBe(baseOpEx);
     expect(after.body.metrics.physicalCashBalance).toBe(baseCash + 100);
+
+    // Freshly deposited opening float on a subsequent shift (referenceId === shift.id) IS added once
+    const thirdShiftId = '33333333-3333-4333-8333-333333333333';
+    dbl.state.cashShifts.push({
+      id: thirdShiftId,
+      storeId: dbl.storeA,
+      cashRegisterId: 'reg-1',
+      status: 'OPEN',
+      openingCash: 1500,
+      openedAt: new Date(Date.now() + 120_000),
+    });
+    dbl.state.cashMovements.push({
+      id: 'cm-open-3-fresh',
+      cashShiftId: thirdShiftId,
+      type: 'OPENING_FLOAT',
+      amount: 1500,
+      referenceId: thirdShiftId,
+      createdAt: new Date(Date.now() + 120_000),
+    });
+
+    const afterFreshFloat = await request(app.getHttpServer())
+      .get('/api/v1/financial-reports/summary')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(afterFreshFloat.body.metrics.physicalCashBalance).toBe(baseCash + 100 + 1500);
   });
 });
 

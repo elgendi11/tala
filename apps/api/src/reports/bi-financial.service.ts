@@ -99,7 +99,8 @@ export class BiFinancialService {
           SELECT
             cm."createdAt" AS "ts",
             cm."type"::text AS "type",
-            cm."amount" AS "amount"
+            cm."amount" AS "amount",
+            (cm."type" = 'OPENING_FLOAT'::"CashMovementType" AND cm."referenceId" IS NOT NULL AND cm."referenceId" = cm."cashShiftId") AS "isAddedOpening"
           FROM "cash_movements" cm
           JOIN "cash_shifts" cs ON cs."id" = cm."cashShiftId"
           WHERE ${Prisma.join(cmParts, ' AND ')}
@@ -107,13 +108,15 @@ export class BiFinancialService {
           SELECT
             fm."occurredAt" AS "ts",
             CASE WHEN fm."direction" = 'IN'::"MovementDirection" THEN 'CASH_IN' ELSE 'CASH_OUT' END AS "type",
-            fm."amount" AS "amount"
+            fm."amount" AS "amount",
+            false AS "isAddedOpening"
           FROM "financial_movements" fm
           WHERE ${Prisma.join(fmCashParts, ' AND ')}
         )
         SELECT
           DATE_TRUNC('day', ac."ts" AT TIME ZONE 'UTC') AS "dayDate",
           COALESCE(SUM(CASE WHEN ac."type" = 'OPENING_FLOAT' THEN ac."amount" ELSE 0 END), 0)::numeric(14,2) AS "openingFloats",
+          COALESCE(SUM(CASE WHEN ac."isAddedOpening" THEN ac."amount" ELSE 0 END), 0)::numeric(14,2) AS "addedOpeningFloats",
           COALESCE(SUM(CASE WHEN ac."type" = 'CASH_SALE' THEN ac."amount" ELSE 0 END), 0)::numeric(14,2) AS "cashSales",
           COALESCE(SUM(CASE WHEN ac."type" = 'CASH_IN' THEN ac."amount" ELSE 0 END), 0)::numeric(14,2) AS "cashIn",
           COALESCE(SUM(CASE WHEN ac."type" = 'CASH_REFUND' THEN ac."amount" ELSE 0 END), 0)::numeric(14,2) AS "cashRefunds",
@@ -349,9 +352,12 @@ export class BiFinancialService {
         bankOutflows: balances.bankOutflows,
       },
       dailyCashSummary: dailyCashRows.map((d) => {
-        // Exclude OPENING_FLOAT from netChange so shift carryover floats are not counted as new daily inflows
+        // Include freshly deposited opening floats (referenceId === cashShiftId) in netChange,
+        // while excluding carryover opening floats so carried-over drawer cash is not counted as new daily inflow.
+        const addedOpening = n(d.addedOpeningFloats);
         const netChange = dMoney(
-          new Decimal(n(d.cashSales))
+          new Decimal(addedOpening)
+            .plus(n(d.cashSales))
             .plus(n(d.cashIn))
             .minus(n(d.cashRefunds))
             .minus(n(d.cashOut))
@@ -359,6 +365,7 @@ export class BiFinancialService {
         return {
           date: new Date(d.dayDate).toISOString().slice(0, 10),
           openingFloats: n(d.openingFloats),
+          addedOpeningFloats: addedOpening,
           cashSales: n(d.cashSales),
           cashIn: n(d.cashIn),
           cashRefunds: n(d.cashRefunds),

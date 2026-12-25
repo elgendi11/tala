@@ -236,7 +236,12 @@ function createSalesInMemoryPrisma() {
             movements: s.cashMovements.filter((m: any) => m.cashShiftId === sh.id),
           };
         },
-        findMany: async () => s.cashShifts,
+        findMany: async ({ include }: any = {}) =>
+          s.cashShifts.map((sh: any) =>
+            include?.movements
+              ? { ...sh, movements: s.cashMovements.filter((m: any) => m.cashShiftId === sh.id) }
+              : sh
+          ),
         count: async () => s.cashShifts.length,
         create: async ({ data }: any) => {
           const sh = { id: crypto.randomUUID(), ...data, openedAt: new Date(), createdAt: new Date() };
@@ -995,5 +1000,106 @@ describe('Phase F: POS Checkout, Sales Returns & Cash Shift Reconciliation (Unit
     expect(dayRep.body.returnsTotal).toBe(29);
     expect(dayRep.body.returnsExVat).toBe(29);
     expect(dayRep.body.netSales).toBe(0);
+
+    // Close shift 2 cleanly with zero variance so test 16 starts from a clean closed state
+    await request(app.getHttpServer())
+      .post(`/api/v1/cash-shifts/${shift2.body.id}/close`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ withdrawAmount: 7110 })
+      .expect(200);
+  });
+
+  it('16. Simple boutique shift lifecycle: sweep to zero on close, add fresh morning float with full cashbox parity, partial sweep + carryover, and negative-expected clean close', async () => {
+    // Store cashbox is now 0.00 after sweeping 7,110 at the end of test 15
+    const sug0 = await request(app.getHttpServer())
+      .get('/api/v1/cash-shifts/suggested-opening')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(sug0.body.physicalCashBalance).toBe(0);
+
+    // Morning: open shift and place 2,000 EGP fresh cash into the empty drawer
+    const morning = await request(app.getHttpServer())
+      .post('/api/v1/cash-shifts/open')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ openingCash: 2000, addedCash: 2000 })
+      .expect(201);
+    expect(morning.body.summary.openingCash).toBe(2000);
+    expect(morning.body.summary.expectedCash).toBe(2000);
+    expect(morning.body.storeCashboxBalance).toBe(2000);
+
+    // During the day: sell 1 unit @ 1,140 EGP cash -> drawer & cashbox both 3,140 EGP
+    await request(app.getHttpServer())
+      .post('/api/v1/pos/checkout')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        idempotencyKey: 'chk-boutique-1',
+        cashShiftId: morning.body.id,
+        items: [{ variantId, quantity: 1 }],
+        payments: [{ paymentMethodCode: 'CASH', amount: 1140 }],
+      })
+      .expect(201);
+
+    const live = await request(app.getHttpServer())
+      .get('/api/v1/cash-shifts/current')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(live.body.summary.expectedCash).toBe(3140);
+    expect(live.body.storeCashboxBalance).toBe(3140);
+
+    // Night: withdraw all 3,140 and zero drawer in one step (no variance!)
+    const closedAll = await request(app.getHttpServer())
+      .post(`/api/v1/cash-shifts/${morning.body.id}/close`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ withdrawAmount: 3140, withdrawReason: 'سحب نقدية إقفال الوردية' })
+      .expect(200);
+    expect(Number(closedAll.body.cashDifference)).toBe(0);
+    expect(closedAll.body.withdrawnAmount).toBe(3140);
+    expect(closedAll.body.remainingCashboxBalance).toBe(0);
+
+    const sugAfterSweep = await request(app.getHttpServer())
+      .get('/api/v1/cash-shifts/suggested-opening')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(sugAfterSweep.body.physicalCashBalance).toBe(0);
+
+    // Next day: open with 1,000 fresh cash, leave 400 in drawer on close (withdraw 600)
+    const day2 = await request(app.getHttpServer())
+      .post('/api/v1/cash-shifts/open')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ openingCash: 1000, addedCash: 1000 })
+      .expect(201);
+    expect(day2.body.storeCashboxBalance).toBe(1000);
+
+    const closedPartial = await request(app.getHttpServer())
+      .post(`/api/v1/cash-shifts/${day2.body.id}/close`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ withdrawAmount: 600 })
+      .expect(200);
+    expect(closedPartial.body.remainingCashboxBalance).toBe(400);
+
+    // Day 3: carryover 400 + add 1,100 fresh = 1,500 total in both shift and store cashbox
+    const day3 = await request(app.getHttpServer())
+      .post('/api/v1/cash-shifts/open')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ openingCash: 1500, addedCash: 1100 })
+      .expect(201);
+    expect(day3.body.summary.expectedCash).toBe(1500);
+    expect(day3.body.storeCashboxBalance).toBe(1500);
+
+    // Overdraw mid-shift (2,000 out -> expectedCash = -500) and verify clean close without 400 @Min(0) error
+    await request(app.getHttpServer())
+      .post(`/api/v1/cash-shifts/${day3.body.id}/movements`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ type: 'CASH_OUT', amount: 2000, reason: 'Urgent payout' })
+      .expect(201);
+
+    const closedNeg = await request(app.getHttpServer())
+      .post(`/api/v1/cash-shifts/${day3.body.id}/close`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({})
+      .expect(200);
+    expect(Number(closedNeg.body.expectedCash)).toBe(-500);
+    expect(Number(closedNeg.body.actualCounted)).toBe(-500);
+    expect(Number(closedNeg.body.cashDifference)).toBe(0);
   });
 });
