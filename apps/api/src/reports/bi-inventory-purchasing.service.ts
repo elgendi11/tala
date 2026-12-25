@@ -311,7 +311,8 @@ export class BiInventoryPurchasingService {
     if (toDate) retParts.push(Prisma.sql`pr."createdAt" <= ${toDate}`);
     if (query.supplierId) retParts.push(Prisma.sql`pr."supplierId" = ${query.supplierId}::uuid`);
 
-    const [poSummary, invSummary, paySummary, retSummary] = await Promise.all([
+    const isAllTime = !fromDate && !toDate;
+    const [poSummary, invSummary, paySummary, retSummary, openingBalSummary] = await Promise.all([
       this.prisma.$queryRaw<any[]>(Prisma.sql`
         SELECT
           COUNT(DISTINCT po."id")::int AS "poCount",
@@ -342,6 +343,14 @@ export class BiInventoryPurchasingService {
         FROM "purchase_returns" pr
         WHERE ${Prisma.join(retParts, ' AND ')}
       `),
+      isAllTime
+        ? this.prisma.$queryRaw<any[]>(Prisma.sql`
+            SELECT COALESCE(SUM(sup."openingBalance"), 0)::numeric(14,2) AS "totalOpening"
+            FROM "suppliers" sup
+            WHERE sup."isArchived" = false
+              ${query.supplierId ? Prisma.sql`AND sup."id" = ${query.supplierId}::uuid` : Prisma.sql``}
+          `)
+        : Promise.resolve([{ totalOpening: 0 }]),
     ]);
 
     const poS = poSummary[0] ?? {};
@@ -350,6 +359,7 @@ export class BiInventoryPurchasingService {
     const totalInvoiced = n(invSummary[0]?.totalInvoiced);
     const totalPaid = n(paySummary[0]?.totalPaid);
     const totalReturned = n(retSummary[0]?.totalReturned);
+    const totalOpeningBalance = n(openingBalSummary[0]?.totalOpening);
 
     let items: any[] = [];
     let total = 0;
@@ -395,7 +405,7 @@ export class BiInventoryPurchasingService {
             COALESCE(ia."invoicedTotal", 0)::numeric(14,2) AS "invoicedTotal",
             COALESCE(py."paidTotal", 0)::numeric(14,2) AS "paidTotal",
             COALESCE(ra."returnedTotal", 0)::numeric(14,2) AS "returnedTotal",
-            (COALESCE(ia."invoicedTotal", 0) - COALESCE(py."paidTotal", 0) - COALESCE(ra."returnedTotal", 0))::numeric(14,2) AS "storeOutstanding",
+            (${isAllTime ? Prisma.sql`COALESCE(sup."openingBalance", 0) + ` : Prisma.sql``}COALESCE(ia."invoicedTotal", 0) - COALESCE(py."paidTotal", 0) - COALESCE(ra."returnedTotal", 0))::numeric(14,2) AS "storeOutstanding",
             sup."balance"::numeric(14,2) AS "directoryBalance",
             pa."lastPoAt"
           FROM "suppliers" sup
@@ -404,7 +414,7 @@ export class BiInventoryPurchasingService {
           LEFT JOIN pay_agg py ON py."supplierId" = sup."id"
           LEFT JOIN ret_agg ra ON ra."supplierId" = sup."id"
           WHERE ${supFilter} AND ${searchFilter}
-            AND (pa."supplierId" IS NOT NULL OR ia."supplierId" IS NOT NULL OR py."supplierId" IS NOT NULL OR ra."supplierId" IS NOT NULL)
+            AND (${isAllTime ? Prisma.sql`COALESCE(sup."openingBalance", 0) <> 0 OR ` : Prisma.sql``}pa."supplierId" IS NOT NULL OR ia."supplierId" IS NOT NULL OR py."supplierId" IS NOT NULL OR ra."supplierId" IS NOT NULL)
         )
         SELECT *, COUNT(*) OVER()::int AS "totalRows"
         FROM scoped
@@ -618,7 +628,10 @@ export class BiInventoryPurchasingService {
         totalPaid,
         totalReturnedCredit: totalReturned,
         storePayableBalance: dMoney(
-          new Decimal(totalInvoiced).minus(totalPaid).minus(totalReturned)
+          new Decimal(totalOpeningBalance)
+            .plus(totalInvoiced)
+            .minus(totalPaid)
+            .minus(totalReturned)
         ).toNumber(),
       },
       items,
@@ -641,7 +654,10 @@ export class BiInventoryPurchasingService {
     if (toDate) invParts.push(Prisma.sql`si."createdAt" <= ${toDate}`);
     if (query.customerId) invParts.push(Prisma.sql`si."customerId" = ${query.customerId}::uuid`);
 
-    const retParts: Prisma.Sql[] = [Prisma.sql`sr."storeId" = ${actor.storeId}::uuid`];
+    const retParts: Prisma.Sql[] = [
+      Prisma.sql`sr."storeId" = ${actor.storeId}::uuid`,
+      Prisma.sql`si."status" <> 'CANCELLED'::"InvoiceStatus"`,
+    ];
     if (fromDate) retParts.push(Prisma.sql`sr."createdAt" >= ${fromDate}`);
     if (toDate) retParts.push(Prisma.sql`sr."createdAt" <= ${toDate}`);
     if (query.customerId) retParts.push(Prisma.sql`sr."customerId" = ${query.customerId}::uuid`);
@@ -668,6 +684,7 @@ export class BiInventoryPurchasingService {
               sri."refundAmount" - ROUND((sii."taxAmount" / NULLIF(sii."quantity", 0)) * sri."quantity", 2)
             ), 0)::numeric(14,2) AS "returnsExVat"
           FROM "sales_returns" sr
+          JOIN "sales_invoices" si ON si."id" = sr."salesInvoiceId"
           JOIN "sales_return_items" sri ON sri."salesReturnId" = sr."id"
           JOIN "sales_invoice_items" sii ON sii."id" = sri."salesInvoiceItemId"
           WHERE ${Prisma.join(retParts, ' AND ')} AND sr."customerId" IS NOT NULL
@@ -693,11 +710,28 @@ export class BiInventoryPurchasingService {
         LEFT JOIN store_lifetime sl ON sl."customerId" = sci."customerId"
       `),
       this.prisma.$queryRaw<any[]>(Prisma.sql`
+        WITH wi_inv AS (
+          SELECT
+            COUNT(*)::int AS "walkInInvoices",
+            COALESCE(SUM(si."subtotal" - si."discountTotal"), 0)::numeric(14,2) AS "walkInBeforeRet"
+          FROM "sales_invoices" si
+          WHERE ${Prisma.join(invParts, ' AND ')} AND si."customerId" IS NULL
+        ),
+        wi_ret AS (
+          SELECT
+            COALESCE(SUM(
+              sri."refundAmount" - ROUND((sii."taxAmount" / NULLIF(sii."quantity", 0)) * sri."quantity", 2)
+            ), 0)::numeric(14,2) AS "walkInRetExVat"
+          FROM "sales_returns" sr
+          JOIN "sales_invoices" si ON si."id" = sr."salesInvoiceId"
+          JOIN "sales_return_items" sri ON sri."salesReturnId" = sr."id"
+          JOIN "sales_invoice_items" sii ON sii."id" = sri."salesInvoiceItemId"
+          WHERE ${Prisma.join(retParts, ' AND ')} AND sr."customerId" IS NULL
+        )
         SELECT
-          COUNT(*)::int AS "walkInInvoices",
-          COALESCE(SUM(si."subtotal" - si."discountTotal"), 0)::numeric(14,2) AS "walkInGross"
-        FROM "sales_invoices" si
-        WHERE ${Prisma.join(invParts, ' AND ')} AND si."customerId" IS NULL
+          wi_inv."walkInInvoices",
+          (wi_inv."walkInBeforeRet" - wi_ret."walkInRetExVat")::numeric(14,2) AS "walkInGross"
+        FROM wi_inv, wi_ret
       `),
       this.prisma.$queryRaw<any[]>(Prisma.sql`
         WITH period_inv AS (
@@ -717,21 +751,41 @@ export class BiInventoryPurchasingService {
               sri."refundAmount" - ROUND((sii."taxAmount" / NULLIF(sii."quantity", 0)) * sri."quantity", 2)
             ), 0)::numeric(14,2) AS "returnsExVat"
           FROM "sales_returns" sr
+          JOIN "sales_invoices" si ON si."id" = sr."salesInvoiceId"
           JOIN "sales_return_items" sri ON sri."salesReturnId" = sr."id"
           JOIN "sales_invoice_items" sii ON sii."id" = sri."salesInvoiceItemId"
           WHERE ${Prisma.join(retParts, ' AND ')} AND sr."customerId" IS NOT NULL
           GROUP BY sr."customerId"
         ),
-        store_all_time AS (
+        store_all_time_inv AS (
           SELECT
             si."customerId",
             COUNT(*)::int AS "storeLifetimeOrders",
-            COALESCE(SUM(si."grandTotal"), 0)::numeric(14,2) AS "storeLifetimeSpend"
+            COALESCE(SUM(si."grandTotal"), 0)::numeric(14,2) AS "storeLifetimeGross"
           FROM "sales_invoices" si
           WHERE si."storeId" = ${actor.storeId}::uuid
             AND si."status" <> 'CANCELLED'::"InvoiceStatus"
             AND si."customerId" IS NOT NULL
           GROUP BY si."customerId"
+        ),
+        store_all_time_ret AS (
+          SELECT
+            sr."customerId",
+            COALESCE(SUM(sr."refundTotal"), 0)::numeric(14,2) AS "storeLifetimeRefunded"
+          FROM "sales_returns" sr
+          JOIN "sales_invoices" si ON si."id" = sr."salesInvoiceId"
+          WHERE sr."storeId" = ${actor.storeId}::uuid
+            AND si."status" <> 'CANCELLED'::"InvoiceStatus"
+            AND sr."customerId" IS NOT NULL
+          GROUP BY sr."customerId"
+        ),
+        store_all_time AS (
+          SELECT
+            sati."customerId",
+            sati."storeLifetimeOrders",
+            GREATEST(0, sati."storeLifetimeGross" - COALESCE(satr."storeLifetimeRefunded", 0))::numeric(14,2) AS "storeLifetimeSpend"
+          FROM store_all_time_inv sati
+          LEFT JOIN store_all_time_ret satr ON satr."customerId" = sati."customerId"
         )
         SELECT
           c."id"::text AS "customerId",

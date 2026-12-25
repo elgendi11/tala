@@ -41,6 +41,7 @@ import {
   SalesBreakdownItem,
 } from './reports/biTypes';
 import { BiFilterPanel, BiPaginationBar, GoldBarSeries } from './reports/BiVisuals';
+import { localDateToEndIso, localDateToStartIso } from '../utils/dateRange';
 
 const INITIAL_FILTERS: BiFilterState = {
   from: '',
@@ -65,8 +66,8 @@ const INITIAL_FILTERS: BiFilterState = {
 
 function buildQueryParams(f: BiFilterState): URLSearchParams {
   const p = new URLSearchParams();
-  if (f.from) p.set('from', f.from);
-  if (f.to) p.set('to', f.to);
+  if (f.from) p.set('from', localDateToStartIso(f.from));
+  if (f.to) p.set('to', localDateToEndIso(f.to));
   if (f.granularity) p.set('granularity', f.granularity);
   if (f.productId) p.set('productId', f.productId);
   if (f.categoryId) p.set('categoryId', f.categoryId);

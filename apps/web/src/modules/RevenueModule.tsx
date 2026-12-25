@@ -17,8 +17,16 @@ import {
   formatCompactDateTime,
   formatStatusLabel,
 } from '../utils/i18nFormatters';
+import {
+  localDateInputValue,
+  localDaysAgoInputValue,
+  localMonthStartInputValue,
+  localDateToStartIso,
+  localDateToEndIso,
+} from '../utils/dateRange';
 
 type InvoiceStatusFilter = 'ALL' | 'COMPLETED' | 'PARTIALLY_RETURNED' | 'RETURNED';
+type RevenuePeriodPreset = 'all' | 'today' | '7d' | 'month';
 
 interface ApiInvoiceItem {
   id: string;
@@ -204,6 +212,7 @@ export const RevenueModule: React.FC = () => {
   const [apiError, setApiError] = useState<string | null>(null);
   const [search, setSearch] = useState(globalSearch);
   const [statusFilter, setStatusFilter] = useState<InvoiceStatusFilter>('ALL');
+  const [periodPreset, setPeriodPreset] = useState<RevenuePeriodPreset>('all');
 
   useEffect(() => {
     if (globalSearch) {
@@ -258,15 +267,37 @@ export const RevenueModule: React.FC = () => {
     setLoading(true);
     setApiError(null);
     try {
+      const dateRange = (() => {
+        if (periodPreset === 'all') return { fromIso: '', toIso: '' };
+        const today = localDateInputValue();
+        const fromYmd =
+          periodPreset === 'today'
+            ? today
+            : periodPreset === '7d'
+            ? localDaysAgoInputValue(6)
+            : localMonthStartInputValue();
+        return {
+          fromIso: localDateToStartIso(fromYmd),
+          toIso: localDateToEndIso(today),
+        };
+      })();
+
       const params = new URLSearchParams();
       if (search.trim()) params.set('search', search.trim());
       if (statusFilter !== 'ALL') params.set('status', statusFilter);
+      if (dateRange.fromIso) params.set('from', dateRange.fromIso);
+      if (dateRange.toIso) params.set('to', dateRange.toIso);
       const qs = params.toString() ? `?${params.toString()}` : '';
+
+      const dateParams = new URLSearchParams();
+      if (dateRange.fromIso) dateParams.set('from', dateRange.fromIso);
+      if (dateRange.toIso) dateParams.set('to', dateRange.toIso);
+      const dateQs = dateParams.toString() ? `?${dateParams.toString()}` : '';
 
       const fetchSummary = async (): Promise<RevenueSummary> => {
         if (canViewRevenue) {
           try {
-            const sumRes = await apiRequest<Partial<RevenueSummary>>('/v1/revenues/summary');
+            const sumRes = await apiRequest<Partial<RevenueSummary>>(`/v1/revenues/summary${dateQs}`);
             return normalizeRevenueSummary(sumRes);
           } catch (err) {
             if (
@@ -278,7 +309,7 @@ export const RevenueModule: React.FC = () => {
           }
         }
         if (canViewReports) {
-          const repRes = await apiRequest<Partial<RevenueSummary>>('/v1/reports/sales');
+          const repRes = await apiRequest<Partial<RevenueSummary>>(`/v1/reports/sales${dateQs}`);
           return normalizeRevenueSummary(repRes);
         }
         return EMPTY_SUMMARY;
@@ -292,8 +323,11 @@ export const RevenueModule: React.FC = () => {
       setSummary(sumRes);
 
       if (canViewRevenue) {
+        const revParams = new URLSearchParams({ limit: '50' });
+        if (dateRange.fromIso) revParams.set('from', dateRange.fromIso);
+        if (dateRange.toIso) revParams.set('to', dateRange.toIso);
         const [revRes, catRes] = await Promise.all([
-          apiRequest<{ items: ApiRevenueEntry[] }>('/v1/revenues?limit=50'),
+          apiRequest<{ items: ApiRevenueEntry[] }>(`/v1/revenues?${revParams.toString()}`),
           apiRequest<ApiRevenueCategory[]>('/v1/revenue-categories'),
         ]);
         setManualEntries(revRes.items);
@@ -305,7 +339,7 @@ export const RevenueModule: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [search, statusFilter, canViewRevenue, canViewReports]);
+  }, [search, statusFilter, periodPreset, canViewRevenue, canViewReports]);
 
   useEffect(() => {
     loadSales();
@@ -692,6 +726,30 @@ export const RevenueModule: React.FC = () => {
           )
         }
       />
+
+      <div className="glass-panel" style={{ padding: '10px 14px', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-muted)' }}>
+          {lang === 'ar' ? 'الفترة:' : 'Period:'}
+        </span>
+        {(
+          [
+            { id: 'all', label: lang === 'ar' ? 'الكل (الإجمالي)' : 'All Time' },
+            { id: 'today', label: lang === 'ar' ? 'اليوم' : 'Today' },
+            { id: '7d', label: lang === 'ar' ? '٧ أيام' : '7 Days' },
+            { id: 'month', label: lang === 'ar' ? 'هذا الشهر' : 'This Month' },
+          ] as const
+        ).map((p) => (
+          <Button
+            key={p.id}
+            type="button"
+            size="sm"
+            variant={periodPreset === p.id ? 'primary' : 'glass'}
+            onClick={() => setPeriodPreset(p.id)}
+          >
+            {p.label}
+          </Button>
+        ))}
+      </div>
 
       <div className="kpi-grid">
         <KpiCard

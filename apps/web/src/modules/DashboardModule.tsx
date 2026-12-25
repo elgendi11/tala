@@ -32,6 +32,13 @@ import { ActionCenterPanel, ExecKpiCard } from './dashboard/DashboardComponents'
 import { DashboardControlCenterResponse } from './dashboard/dashboardTypes';
 import { formatStatusLabel } from '../utils/i18nFormatters';
 import {
+  localDateInputValue,
+  localDaysAgoInputValue,
+  localMonthStartInputValue,
+  localDateToStartIso,
+  localDateToEndIso,
+} from '../utils/dateRange';
+import {
   DeviceLocationInfo,
   getCachedDeviceLocation,
   subscribeDeviceLocation,
@@ -43,11 +50,11 @@ type CompareMode = 'previous_period' | 'previous_week' | 'none';
 type Granularity = 'daily' | 'weekly' | 'monthly';
 
 function isoToday(): string {
-  return new Date().toISOString().slice(0, 10);
+  return localDateInputValue();
 }
 
 function isoDaysAgo(days: number): string {
-  return new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
+  return localDaysAgoInputValue(days);
 }
 
 export const DashboardModule: React.FC = () => {
@@ -116,8 +123,8 @@ export const DashboardModule: React.FC = () => {
     setApiError(null);
     try {
       const qs = new URLSearchParams({
-        from,
-        to,
+        from: localDateToStartIso(from),
+        to: localDateToEndIso(to),
         compareMode,
         trendGranularity,
       }).toString();
@@ -152,9 +159,7 @@ export const DashboardModule: React.FC = () => {
       setFrom(isoDaysAgo(6));
       setTo(today);
     } else {
-      const now = new Date();
-      const startMonth = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}-01`;
-      setFrom(startMonth);
+      setFrom(localMonthStartInputValue());
       setTo(today);
     }
   };
@@ -193,11 +198,27 @@ export const DashboardModule: React.FC = () => {
       key: 'total',
       header: t.dashboard.amount,
       align: 'end',
-      render: (r) => (
-        <span className="cell-nowrap tabular-nums" style={{ fontWeight: 700 }}>
-          {formatMoney(r.grandTotal)}
-        </span>
-      ),
+      render: (r) => {
+        const returned = Number(r.returnedTotal ?? 0);
+        const net = r.netGrandTotal !== undefined ? Number(r.netGrandTotal) : r.grandTotal;
+        if (returned <= 0) {
+          return (
+            <span className="cell-nowrap tabular-nums" style={{ fontWeight: 700 }}>
+              {formatMoney(r.grandTotal)}
+            </span>
+          );
+        }
+        return (
+          <div className="cell-nowrap" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 1 }}>
+            <span className="tabular-nums" style={{ fontSize: 11, color: 'var(--text-muted)', textDecoration: 'line-through' }}>
+              {formatMoney(r.grandTotal)}
+            </span>
+            <span className="tabular-nums" style={{ fontWeight: 700 }}>
+              {formatMoney(net)}
+            </span>
+          </div>
+        );
+      },
     },
     {
       key: 'status',
@@ -214,10 +235,7 @@ export const DashboardModule: React.FC = () => {
   const todayStr = isoToday();
   const isTodaySelected = from === todayStr && to === todayStr;
   const is7dSelected = from === isoDaysAgo(6) && to === todayStr;
-  const monthStartStr = (() => {
-    const now = new Date();
-    return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}-01`;
-  })();
+  const monthStartStr = localMonthStartInputValue();
   const isMonthSelected = from === monthStartStr && to === todayStr;
 
   return (
@@ -393,12 +411,17 @@ export const DashboardModule: React.FC = () => {
                 label={lang === 'ar' ? 'إجمالي المبيعات' : 'Gross Sales'}
                 value={formatMoney(kpis.grossSales.value)}
                 comparison={kpis.grossSales}
+                subtitle={
+                  salesPerf
+                    ? `${lang === 'ar' ? 'الخصومات:' : 'Discounts:'} ${formatMoney(salesPerf.discounts ?? 0)}${(salesPerf.discountRatePct ?? 0) > 0 ? ` (${salesPerf.discountRatePct}%)` : ''}`
+                    : undefined
+                }
                 icon={<DollarSign size={16} />}
               />
             )}
             {vis?.sales && kpis?.netSales && (
               <ExecKpiCard
-                label={lang === 'ar' ? 'صافي المبيعات (بعد المرتجع)' : 'Net Sales'}
+                label={lang === 'ar' ? 'صافي المبيعات (بعد الخصم والمرتجع)' : 'Net Sales'}
                 value={formatMoney(kpis.netSales.value)}
                 comparison={kpis.netSales}
                 icon={<TrendingUp size={16} />}
@@ -561,15 +584,24 @@ export const DashboardModule: React.FC = () => {
                     paddingTop: 10,
                     borderTop: '1px solid var(--border-subtle)',
                     display: 'flex',
-                    justifyContent: 'space-between',
+                    flexDirection: 'column',
+                    gap: 6,
                     fontSize: 12.5,
                     color: 'var(--text-muted)',
                   }}
                 >
-                  <span>{lang === 'ar' ? 'إجمالي الاستردادات:' : 'Total Refunds:'}</span>
-                  <strong className="tabular-nums" style={{ color: 'var(--text-primary)' }}>
-                    {formatMoney(salesPerf.refundsTotal)} ({salesPerf.returnsCount})
-                  </strong>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span>{lang === 'ar' ? 'إجمالي الخصومات:' : 'Total Discounts:'}</span>
+                    <strong className="tabular-nums" style={{ color: 'var(--text-primary)' }}>
+                      {formatMoney(salesPerf.discounts ?? 0)} ({salesPerf.discountRatePct ?? 0}%)
+                    </strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span>{lang === 'ar' ? 'إجمالي الاستردادات:' : 'Total Refunds:'}</span>
+                    <strong className="tabular-nums" style={{ color: 'var(--text-primary)' }}>
+                      {formatMoney(salesPerf.refundsTotal)} ({salesPerf.returnsCount})
+                    </strong>
+                  </div>
                 </div>
               </div>
             </div>
@@ -744,7 +776,7 @@ export const DashboardModule: React.FC = () => {
                         {formatMoney(finPos.physicalCashBalance ?? 0)}
                       </div>
                       <div className="tabular-nums" style={{ fontSize: 11.5, color: 'var(--text-muted)', paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
-                        +{formatMoney(finPos.dailyCashInflows ?? 0)} / -{formatMoney(finPos.dailyCashOutflows ?? 0)}
+                        {lang === 'ar' ? 'حركة اليوم:' : 'Day flow:'} +{formatMoney(finPos.dailyCashInflows ?? 0)} / -{formatMoney(finPos.dailyCashOutflows ?? 0)}
                       </div>
                     </div>
                     <div className="recessed-glass treasury-card">

@@ -1,5 +1,5 @@
 import { ForbiddenException, Injectable } from '@nestjs/common';
-import { ExpenseStatus, PaymentStatus, PurchaseOrderStatus, ShiftStatus } from '@prisma/client';
+import { ExpenseStatus, InvoiceStatus, PaymentStatus, PurchaseOrderStatus, ShiftStatus } from '@prisma/client';
 import { Decimal, dMoney } from '../common/decimal.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthenticatedUser } from '../auth/decorators/current-user.decorator';
@@ -189,9 +189,15 @@ export class DashboardService {
       visibility.finance
         ? this.biFinancial.getFinancialBiReport(actor, {
             from: new Date(
-              new Date(window.toIso).getUTCFullYear(),
-              new Date(window.toIso).getUTCMonth(),
-              1
+              Date.UTC(
+                new Date(window.toIso).getUTCFullYear(),
+                new Date(window.toIso).getUTCMonth(),
+                1,
+                0,
+                0,
+                0,
+                0
+              )
             ).toISOString(),
             to: window.toIso,
             page: 1,
@@ -200,7 +206,10 @@ export class DashboardService {
         : Promise.resolve(null),
       visibility.sales
         ? this.prisma.salesInvoice.findMany({
-            where: { storeId: actor.storeId },
+            where: {
+              storeId: actor.storeId,
+              status: { not: InvoiceStatus.CANCELLED },
+            },
             orderBy: { createdAt: 'desc' },
             take: 6,
             select: {
@@ -210,6 +219,7 @@ export class DashboardService {
               status: true,
               createdAt: true,
               customer: { select: { name: true, nameAr: true } },
+              returns: { select: { refundTotal: true } },
             },
           })
         : Promise.resolve([]),
@@ -289,6 +299,12 @@ export class DashboardService {
               salesPrev ? salesPrev.summary.grossSales : null
             )
           : null,
+        discounts: visibility.sales
+          ? buildKpiComparison(
+              salesCurrent?.summary.discounts ?? 0,
+              salesPrev ? salesPrev.summary.discounts : null
+            )
+          : null,
         netSales: visibility.sales
           ? buildKpiComparison(
               salesCurrent?.summary.netSales ?? 0,
@@ -339,6 +355,9 @@ export class DashboardService {
               salesCurrent?.summary.averageInvoiceValue ?? 0,
               salesPrev ? salesPrev.summary.averageInvoiceValue : null
             ),
+            discounts: salesCurrent?.summary.discounts ?? 0,
+            discountRatePct: salesCurrent?.summary.discountRatePct ?? 0,
+            discountedInvoicesCount: salesCurrent?.summary.discountedInvoicesCount ?? 0,
             returnsExVat: salesCurrent?.summary.returnsExVat ?? 0,
             refundsTotal: salesCurrent?.summary.refundsTotal ?? 0,
             returnRatePct: salesCurrent?.summary.returnRatePct ?? 0,
@@ -346,14 +365,28 @@ export class DashboardService {
             trend: salesTrend?.timeSeries ?? [],
             byCategory: salesCurrent?.breakdown.items ?? [],
             bestSellingProducts: bestSellers?.breakdown.items ?? [],
-            recentInvoices: recentInvoices.map((inv) => ({
-              id: inv.id,
-              invoiceNumber: inv.invoiceNumber,
-              grandTotal: Number(inv.grandTotal),
-              status: inv.status,
-              createdAt: inv.createdAt,
-              customer: inv.customer,
-            })),
+            recentInvoices: recentInvoices.map((inv: any) => {
+              const grandTotal = Number(inv.grandTotal);
+              const returnedTotal = dMoney(
+                (inv.returns ?? []).reduce(
+                  (sum: Decimal, r: { refundTotal: any }) => sum.plus(r.refundTotal.toString()),
+                  new Decimal(0)
+                )
+              ).toNumber();
+              const netGrandTotal = dMoney(
+                Decimal.max(0, new Decimal(grandTotal).minus(returnedTotal))
+              ).toNumber();
+              return {
+                id: inv.id,
+                invoiceNumber: inv.invoiceNumber,
+                grandTotal,
+                returnedTotal,
+                netGrandTotal,
+                status: inv.status,
+                createdAt: inv.createdAt,
+                customer: inv.customer,
+              };
+            }),
           }
         : null,
       inventoryIntelligence: visibility.inventory

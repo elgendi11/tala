@@ -289,6 +289,9 @@ describe('Phase I: Executive Dashboard & Control Center (Unit, RBAC & UI Contrac
         .expect(200);
       expect(adminRes.body.visibility.profitability).toBe(true);
       expect(adminRes.body.kpis.grossSales.value).toBe(0);
+      expect(adminRes.body.kpis.discounts.value).toBe(0);
+      expect(adminRes.body.salesPerformance.discounts).toBe(0);
+      expect(adminRes.body.salesPerformance.discountRatePct).toBe(0);
       expect(adminRes.body.actionCenter.some((a: any) => a.type === 'PENDING_PURCHASE_APPROVAL')).toBe(true);
       expect(adminRes.body.actionCenter.some((a: any) => a.type === 'PENDING_EXPENSE_APPROVAL')).toBe(true);
     });

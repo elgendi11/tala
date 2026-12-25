@@ -120,7 +120,7 @@ export class BiSalesProfitService {
         this.prisma.$queryRaw<any[]>(Prisma.sql`
           SELECT
             COUNT(DISTINCT si."id")::int AS "invoicesCount",
-            COUNT(DISTINCT CASE WHEN si."discountTotal" > 0 THEN si."id" END)::int AS "discountedInvoicesCount",
+            COUNT(DISTINCT CASE WHEN sii."discountAmount" > 0 THEN si."id" END)::int AS "discountedInvoicesCount",
             COALESCE(SUM(sii."quantity" * sii."unitPrice"), 0)::numeric(14,2) AS "grossSales",
             COALESCE(SUM(sii."discountAmount"), 0)::numeric(14,2) AS "discounts",
             COALESCE(SUM(sii."taxAmount"), 0)::numeric(14,2) AS "taxCollected",
@@ -522,7 +522,7 @@ export class BiSalesProfitService {
   }
 
   async getProfitabilityReport(actor: AuthenticatedUser, query: BiFilterQueryDto) {
-    const { invoiceWhere, itemWhere, returnWhere, returnItemWhere } =
+    const { invoiceWhere, itemWhere, returnWhere, returnItemWhere, hasItemFilter } =
       this.buildSalesWhereClauses(actor, query);
     const { fromDate, toDate } = normalizeDateBounds(query.from, query.to);
 
@@ -594,7 +594,7 @@ export class BiSalesProfitService {
       this.getSalesBreakdown(
         actor,
         { ...query, groupBy: query.groupBy ?? 'product', sortBy: query.sortBy ?? 'grossProfit' },
-        { invoiceWhere, itemWhere, returnWhere, returnItemWhere, hasItemFilter: false }
+        { invoiceWhere, itemWhere, returnWhere, returnItemWhere, hasItemFilter }
       ),
     ]);
 

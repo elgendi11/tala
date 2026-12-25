@@ -50,6 +50,7 @@ export interface DashboardControlCenterResponse {
   };
   kpis: {
     grossSales: KpiComparisonMetric | null;
+    discounts?: KpiComparisonMetric | null;
     netSales: KpiComparisonMetric | null;
     invoicesCount: KpiComparisonMetric | null;
     grossProfit: KpiComparisonMetric | null;
@@ -62,6 +63,9 @@ export interface DashboardControlCenterResponse {
   };
   salesPerformance: {
     averageInvoiceValue: KpiComparisonMetric;
+    discounts?: number;
+    discountRatePct?: number;
+    discountedInvoicesCount?: number;
     returnsExVat: number;
     refundsTotal: number;
     returnRatePct: number;
@@ -92,6 +96,8 @@ export interface DashboardControlCenterResponse {
       id: string;
       invoiceNumber: string;
       grandTotal: number;
+      returnedTotal?: number;
+      netGrandTotal?: number;
       status: string;
       createdAt: string;
       customer: { name: string; nameAr: string } | null;

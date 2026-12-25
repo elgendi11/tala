@@ -4,6 +4,11 @@ import { useApp } from '../../context/AppContext';
 import { Input, Select } from '../../components/ui/Input';
 import { Button } from '../../components/ui/Button';
 import { BiFilterState, FilterOptionsResponse } from './biTypes';
+import {
+  localDateInputValue,
+  localDaysAgoInputValue,
+  localMonthStartInputValue,
+} from '../../utils/dateRange';
 
 interface FilterPanelProps {
   filters: BiFilterState;
@@ -20,18 +25,47 @@ export const BiFilterPanel: React.FC<FilterPanelProps> = ({
 }) => {
   const { lang } = useApp();
   const allLabel = lang === 'ar' ? 'الكل' : 'All';
+  const todayStr = localDateInputValue();
+  const weekStartStr = localDaysAgoInputValue(6);
+  const monthStartStr = localMonthStartInputValue();
+
+  const isAll = !filters.from && !filters.to;
+  const isToday = filters.from === todayStr && filters.to === todayStr;
+  const is7d = filters.from === weekStartStr && filters.to === todayStr;
+  const isMonth = filters.from === monthStartStr && filters.to === todayStr;
 
   return (
-    <div
-      className="glass-panel"
-      style={{
-        padding: 16,
-        display: 'grid',
-        gridTemplateColumns: 'repeat(auto-fit, minmax(155px, 1fr))',
-        gap: 12,
-        alignItems: 'end',
-      }}
-    >
+    <div className="glass-panel" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-muted)' }}>
+          {lang === 'ar' ? 'نطاق سريع:' : 'Quick Range:'}
+        </span>
+        {[
+          { id: 'all', label: lang === 'ar' ? 'الكل' : 'All Time', active: isAll, from: '', to: '' },
+          { id: 'today', label: lang === 'ar' ? 'اليوم' : 'Today', active: isToday, from: todayStr, to: todayStr },
+          { id: '7d', label: lang === 'ar' ? '٧ أيام' : '7 Days', active: is7d, from: weekStartStr, to: todayStr },
+          { id: 'month', label: lang === 'ar' ? 'هذا الشهر' : 'This Month', active: isMonth, from: monthStartStr, to: todayStr },
+        ].map((p) => (
+          <Button
+            key={p.id}
+            type="button"
+            size="sm"
+            variant={p.active ? 'primary' : 'glass'}
+            onClick={() => onChange({ from: p.from, to: p.to, page: 1 })}
+          >
+            {p.label}
+          </Button>
+        ))}
+      </div>
+
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(155px, 1fr))',
+          gap: 12,
+          alignItems: 'end',
+        }}
+      >
       <Input
         label={lang === 'ar' ? 'من تاريخ' : 'From Date'}
         type="date"
@@ -138,6 +172,7 @@ export const BiFilterPanel: React.FC<FilterPanelProps> = ({
         <Button variant="glass" size="md" icon={<RotateCcw size={14} />} onClick={onReset}>
           {lang === 'ar' ? 'إعادة ضبط' : 'Reset'}
         </Button>
+      </div>
       </div>
     </div>
   );

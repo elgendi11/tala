@@ -571,18 +571,21 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   (String, String) _resolvePeriodBounds() {
-    final now = DateTime.now().toUtc();
-    String fmt(DateTime d) =>
-        '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
-
-    final to = fmt(now);
+    final now = DateTime.now();
+    final endLocal = DateTime(now.year, now.month, now.day, 23, 59, 59, 999);
+    late final DateTime startLocal;
     if (period == DashboardPeriod.today) {
-      return (to, to);
+      startLocal = DateTime(now.year, now.month, now.day);
     } else if (period == DashboardPeriod.week) {
-      return (fmt(now.subtract(const Duration(days: 6))), to);
+      final d = now.subtract(const Duration(days: 6));
+      startLocal = DateTime(d.year, d.month, d.day);
     } else {
-      return (fmt(DateTime.utc(now.year, now.month, 1)), to);
+      startLocal = DateTime(now.year, now.month, 1);
     }
+    return (
+      startLocal.toUtc().toIso8601String(),
+      endLocal.toUtc().toIso8601String(),
+    );
   }
 
   Future<void> refreshAllSilent() async {

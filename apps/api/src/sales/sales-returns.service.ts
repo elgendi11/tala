@@ -64,10 +64,19 @@ export class SalesReturnsService {
 
     const phoneTerms = search ? buildPhoneSearchTerms(search) : [];
     const asciiSearch = search ? toAsciiDigits(search) : '';
+    const { fromDate, toDate } = normalizeDateBounds(query.from, query.to);
 
     const where = {
       storeId: actor.storeId,
       ...(query.status ? { status: query.status } : {}),
+      ...(fromDate || toDate
+        ? {
+            createdAt: {
+              ...(fromDate ? { gte: fromDate } : {}),
+              ...(toDate ? { lte: toDate } : {}),
+            },
+          }
+        : {}),
       ...(search
         ? {
             OR: [
